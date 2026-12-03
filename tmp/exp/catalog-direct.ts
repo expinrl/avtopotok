@@ -1,0 +1,10 @@
+import { browserFetch } from '../../server/parsers/browser';
+import { parseMakeCatalog } from '../../server/parsers/catalog';
+import { writeFileSync } from 'node:fs';
+const started = Date.now();
+const res = await browserFetch('https://auto.ru/catalog/cars/', { timeoutMs: 60_000, waitFor: 'a[href*="/catalog/cars/"]', waitTimeoutMs: 25_000 });
+writeFileSync('tmp/exp/catalog-cars-direct.html', res.text);
+const makes = parseMakeCatalog(res.text);
+console.log('напрямую: HTTP', res.status, res.text.length, 'символов, марок', makes.length, 'за', Math.round((Date.now() - started) / 1000), 'с');
+console.log(makes.slice(0, 12).map((m) => `${m.slug}(${m.name})`).join(', '));
+process.exit(0);

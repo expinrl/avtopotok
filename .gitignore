@@ -1,0 +1,18 @@
+# Зависимости, сборка, база, секреты
+node_modules/
+dist/
+data/
+*.log
+.env
+.DS_Store
+
+# Бинарники Xray (ставятся скриптом tmp/exp/install-xray.sh, ~45 МБ — в git не нужны)
+vendor/xray/
+tmp/exp/vpn/xray/
+tmp/exp/vpn/*.zip
+tmp/exp/lists/
+tmp/exp/pages/
+tmp/exp/shots/
+*.db
+*.db-wal
+*.db-shm

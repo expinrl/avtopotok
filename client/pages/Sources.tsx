@@ -1,0 +1,470 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Database, ExternalLink, Play, Radio, RefreshCw, Settings2, Shield, Upload } from 'lucide-react';
+import type { SourceStatus } from '../../shared/types';
+import { api, type ProbeResult, type VpnState } from '../api';
+import { formatDateTime, relativeTime } from '../lib/format';
+import { LoadingBlock } from '../components/ui';
+
+const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  ok: { label: 'Работает', cls: 'bg-emerald-100 text-emerald-700' },
+  running: { label: 'Идёт сбор', cls: 'bg-indigo-100 text-indigo-700' },
+  error: { label: 'Ошибка', cls: 'bg-rose-100 text-rose-700' },
+  blocked: { label: 'Заблокирован', cls: 'bg-amber-100 text-amber-700' },
+  idle: { label: 'Ожидание', cls: 'bg-slate-100 text-slate-600' },
+};
+
+function num(config: Record<string, unknown>, key: string, fallback: number): number {
+  const value = config[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function bool(config: Record<string, unknown>, key: string, fallback: boolean): boolean {
+  const value = config[key];
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function strList(config: Record<string, unknown>, key: string): string[] {
+  const value = config[key];
+  return Array.isArray(value) ? value.map(String) : [];
+}
+
+function str(config: Record<string, unknown>, key: string): string {
+  const value = config[key];
+  return typeof value === 'string' ? value : '';
+}
+
+/** Числовая настройка: отправляется на сервер только после потери фокуса или Enter. */
+function NumberSetting({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  onCommit: (value: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+
+  const commit = () => {
+    const n = Number(text);
+    if (text.trim() === '' || !Number.isFinite(n) || n === value) {
+      setText(String(value));
+      return;
+    }
+    onCommit(n);
+  };
+
+  return (
+    <label className="block">
+      <span className="label">{label}</span>
+      <input
+        type="number"
+        className="input"
+        min={min}
+        max={max}
+        step={step}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+        }}
+      />
+    </label>
+  );
+}
+
+export function Sources() {
+  const queryClient = useQueryClient();
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [runMessage, setRunMessage] = useState<string | null>(null);
+
+  const sources = useQuery({ queryKey: ['sources'], queryFn: ({ signal }) => api.sources(signal), refetchInterval: 10_000 });
+
+  useEffect(() => {
+    const source = new EventSource('/api/events');
+    const refresh = () => queryClient.invalidateQueries({ queryKey: ['sources'] });
+    for (const event of ['source:started', 'source:finished']) source.addEventListener(event, refresh);
+    return () => source.close();
+  }, [queryClient]);
+
+  const run = useMutation({
+    mutationFn: (id: string) => api.runSource(id),
+    onSuccess: (_data, id) => {
+      const name = sources.data?.items.find((s) => s.id === id)?.name ?? id;
+      setRunMessage(`Сбор для «${name}» запущен`);
+      window.setTimeout(() => setRunMessage(null), 4000);
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+    },
+  });
+
+  const probe = useMutation({
+    mutationFn: (id: string) => api.probeSource(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
+  });
+
+  const patch = useMutation({
+    mutationFn: ({ id, patch: body }: { id: string; patch: Record<string, unknown> }) => api.updateSource(id, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
+  });
+
+  if (sources.isLoading) return <LoadingBlock text="Загружаем источники…" />;
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900">
+            <Database className="h-6 w-6 text-indigo-600" />
+            Источники данных
+          </h1>
+          <p className="text-sm text-slate-500">Управление парсерами площадок, расписанием и импортом</p>
+        </div>
+        <Link to="/import" className="btn-secondary">
+          <Upload className="h-4 w-4" />
+          Импорт из файла
+        </Link>
+      </div>
+
+      {sources.data && sources.data.proxy.total > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+          Запросы к площадкам идут через пул прокси: доступно{' '}
+          <strong className={sources.data.proxy.healthy > 0 ? 'text-emerald-700' : 'text-rose-600'}>
+            {sources.data.proxy.healthy} из {sources.data.proxy.total}
+          </strong>
+          {sources.data.proxy.healthy === 0 && ' — пока ни один не отвечает, запросы идут напрямую'}
+          .
+        </div>
+      )}
+
+      {sources.data?.vpn?.enabled && <VpnPanel state={sources.data.vpn} />}
+
+      {sources.data && !sources.data.respectRobots && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          Проверка <code>robots.txt</code> отключена. Это может привести к блокировке парсера площадкой.
+        </div>
+      )}
+
+      {runMessage && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700">{runMessage}</div>
+      )}
+      {run.isError && <p className="text-sm text-rose-600">{(run.error as Error).message}</p>}
+      {patch.isError && <p className="text-sm text-rose-600">{(patch.error as Error).message}</p>}
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {sources.data?.items.map((source) => (
+          <SourceCard
+            key={source.id}
+            source={source}
+            expanded={expanded === source.id}
+            onToggle={() => setExpanded((prev) => (prev === source.id ? null : source.id))}
+            onRun={() => run.mutate(source.id)}
+            onProbe={() => probe.mutate(source.id)}
+            onPatch={(body) => patch.mutate({ id: source.id, patch: body })}
+            busy={run.isPending || probe.isPending}
+            probeResult={probe.isSuccess && probe.variables === source.id ? probe.data : null}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Бесплатные российские выходы: менеджер скачивает VPN-подписки, поднимает Xray и проверяет,
+ * открывается ли через выход Авито. Список обновляется сам, кнопка запускает проверку сразу.
+ */
+function VpnPanel({ state }: { state: VpnState }) {
+  const queryClient = useQueryClient();
+  const refresh = useMutation({
+    mutationFn: () => api.refreshVpn(),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['sources'], (old: { vpn?: VpnState } | undefined) =>
+        old ? { ...old, vpn: data } : old,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['sources'] });
+    },
+  });
+
+  const working = state.checks.filter((c) => c.ok);
+  const summary =
+    state.ports.length > 0
+      ? `работает ${state.ports.length} из ${state.checks.length} проверенных`
+      : state.running
+        ? 'идёт проверка выходов…'
+        : 'рабочих выходов сейчас нет — проверка повторится автоматически';
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-4 py-4 text-sm shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 font-semibold text-slate-900">
+          <Shield className="h-4 w-4 text-emerald-600" />
+          Бесплатные российские выходы
+        </div>
+        <button className="btn-secondary" onClick={() => refresh.mutate()} disabled={refresh.isPending || state.running}>
+          <RefreshCw className={refresh.isPending || state.running ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+          Проверить сейчас
+        </button>
+      </div>
+      <p className="mt-1 text-slate-600">
+        Подписки <code>igareck/vpn-configs-for-russia</code> → Xray → локальные HTTP-прокси: {summary}.
+        Всего конфигов в подписках: {state.configs}.
+      </p>
+      {state.lastError && <p className="mt-1 text-rose-600">Ошибка: {state.lastError}</p>}
+      <p className="mt-1 text-xs text-slate-500">
+        Последняя проверка: {state.lastRunAt ? formatDateTime(new Date(state.lastRunAt).toISOString()) : 'ещё не было'}
+        {state.lastRunMs ? ` (${Math.round(state.lastRunMs / 1000)} с)` : ''}
+        {state.nextRunAt ? ` · следующая автоматически ${formatDateTime(new Date(state.nextRunAt).toISOString())}` : ''}
+      </p>
+      {working.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-2">
+          {working.map((c) => (
+            <li key={c.port} className="rounded-full bg-emerald-50 px-3 py-1 text-xs text-emerald-700">
+              {c.name} · :{c.port} · {c.note}
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.checks.length > 0 && working.length < state.checks.length && (
+        <details className="mt-2 text-xs text-slate-500">
+          <summary className="cursor-pointer">Что не сработало ({state.checks.length - working.length})</summary>
+          <ul className="mt-1 space-y-0.5">
+            {state.checks
+              .filter((c) => !c.ok)
+              .map((c) => (
+                <li key={c.port}>
+                  {c.name} · :{c.port} · {c.note}
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function SourceCard({
+  source,
+  expanded,
+  onToggle,
+  onRun,
+  onProbe,
+  onPatch,
+  busy,
+  probeResult,
+}: {
+  source: SourceStatus;
+  expanded: boolean;
+  onToggle: () => void;
+  onRun: () => void;
+  onProbe: () => void;
+  onPatch: (patch: Record<string, unknown>) => void;
+  busy: boolean;
+  probeResult: ProbeResult | null;
+}) {
+  const statusKey = source.running ? 'running' : source.lastStatus ?? 'idle';
+  const status = STATUS_LABEL[statusKey] ?? STATUS_LABEL.idle;
+  const stats = source.lastStats;
+  const brands = strList(source.config, 'brands');
+  const cities = strList(source.config, 'cities');
+  const hasMode = typeof source.config.mode === 'string';
+  const mode = str(source.config, 'mode');
+  const hasModels = typeof source.config.modelsPerRun === 'number';
+  const pacing = source.config.pacing as { spacingMs?: number; cooldownMs?: number } | undefined;
+
+  return (
+    <div className="card p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">{source.name}</h2>
+            <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${status.cls}`}>{status.label}</span>
+            {!source.enabled && (
+              <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600">отключён</span>
+            )}
+          </div>
+          <p className="mt-1 text-sm text-slate-500">
+            Активных объявлений: <strong className="font-medium text-slate-700">{source.activeListings}</strong> из{' '}
+            {source.totalListings}
+            {source.lastRunAt && <> · последний запуск {relativeTime(source.lastRunAt)}</>}
+          </p>
+          {source.siteUrl && (
+            <a
+              href={source.siteUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline"
+            >
+              {source.siteUrl}
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onRun}
+            disabled={busy || !source.enabled || source.running || !source.available}
+            className="btn-primary"
+          >
+            <Play className="h-4 w-4" />
+            {source.running ? 'Идёт сбор…' : 'Запустить'}
+          </button>
+          <button type="button" onClick={onProbe} disabled={busy} className="btn-secondary">
+            <Radio className="h-4 w-4" />
+            Проверить доступ
+          </button>
+          <button type="button" onClick={onToggle} className="btn-ghost" aria-label="Настройки">
+            <Settings2 className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {source.note && <p className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-600">{source.note}</p>}
+
+      {source.unavailableReason && (
+        <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">{source.unavailableReason}</p>
+      )}
+
+      {source.hint && <p className="mt-2 rounded-xl bg-indigo-50/60 px-3 py-2 text-sm text-slate-600">{source.hint}</p>}
+
+      {source.lastError && (
+        <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{source.lastError}</p>
+      )}
+
+      {source.consecutiveFailures > 0 && (
+        <p className="mt-2 text-xs text-amber-700">
+          Неудачных запусков подряд: {source.consecutiveFailures}. Следующая попытка будет отложена.
+        </p>
+      )}
+
+      {probeResult && (
+        <p
+          className={`mt-3 rounded-xl px-3 py-2 text-sm ${
+            probeResult.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'
+          }`}
+        >
+          {probeResult.ok ? 'Доступ есть' : 'Доступ ограничен'}: {probeResult.message}
+          {probeResult.itemsFound != null && ` · найдено объявлений: ${probeResult.itemsFound}`}
+          {probeResult.httpStatus != null && ` · HTTP ${probeResult.httpStatus}`}
+        </p>
+      )}
+
+      {stats && (
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+          <span>Получено: {stats.fetched ?? 0}</span>
+          <span>Новых: {stats.created ?? 0}</span>
+          <span>Обновлено: {stats.updated ?? 0}</span>
+          <span>Изменений цены: {stats.priceChanges ?? 0}</span>
+          <span>Деталей: {stats.detailsFetched ?? 0}</span>
+          <span>Страниц: {stats.pages ?? 0}</span>
+          <span>Длительность: {((stats.durationMs ?? 0) / 1000).toFixed(1)} с</span>
+        </div>
+      )}
+
+      {pacing && typeof pacing.spacingMs === 'number' && (
+        <p className="mt-2 text-xs text-slate-500">
+          Текущий темп запросов: интервал {Math.round(pacing.spacingMs / 1000)} с
+          {typeof pacing.cooldownMs === 'number' && pacing.cooldownMs > 0
+            ? `, пауза после 429 — ${Math.round(pacing.cooldownMs / 60_000)} мин`
+            : ''}
+          .
+        </p>
+      )}
+
+      {expanded && (
+        <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={source.enabled}
+              onChange={(e) => onPatch({ enabled: e.target.checked })}
+              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            Источник включён
+          </label>
+
+          {hasMode && (
+            <label className="block">
+              <span className="label">Режим сбора</span>
+              <select className="input" value={mode} onChange={(e) => onPatch({ mode: e.target.value })}>
+                <option value="apify">Через актор Apify (нужен APIFY_TOKEN)</option>
+                <option value="direct">Прямой парсер (нужен российский прокси)</option>
+              </select>
+            </label>
+          )}
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <NumberSetting label="Интервал, мин" value={source.intervalMinutes} min={1} onCommit={(v) => onPatch({ intervalMinutes: v })} />
+            {mode === 'apify' ? (
+              <NumberSetting label="Объявлений на марку" value={num(source.config, 'maxItemsPerRun', 100)} min={1} max={1000} onCommit={(v) => onPatch({ maxItemsPerRun: v })} />
+            ) : (
+              <NumberSetting label="Страниц за запуск" value={num(source.config, 'pages', 1)} min={1} max={10} onCommit={(v) => onPatch({ pages: v })} />
+            )}
+            {mode !== 'apify' && (
+              <NumberSetting label="Деталей за запуск" value={num(source.config, 'maxDetailsPerRun', 0)} min={0} max={2000} onCommit={(v) => onPatch({ maxDetailsPerRun: v })} />
+            )}
+            <NumberSetting label="Марок за запуск (0 — все)" value={num(source.config, 'maxBrandsPerRun', 0)} min={0} max={500} onCommit={(v) => onPatch({ maxBrandsPerRun: v })} />
+            {mode !== 'apify' && (
+              <NumberSetting label="Пауза между запросами, мс" value={num(source.config, 'requestDelayMs', 2500)} min={500} max={300000} step={1000} onCommit={(v) => onPatch({ requestDelayMs: v })} />
+            )}
+            {hasModels && (
+              <>
+                <NumberSetting label="Моделей за запуск" value={num(source.config, 'modelsPerRun', 0)} min={0} max={500} onCommit={(v) => onPatch({ modelsPerRun: v })} />
+                <NumberSetting label="Страниц модели" value={num(source.config, 'modelPages', 1)} min={1} max={10} onCommit={(v) => onPatch({ modelPages: v })} />
+              </>
+            )}
+          </div>
+
+          {mode === 'apify' ? (
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={bool(source.config, 'includeDetails', true)}
+                onChange={(e) => onPatch({ includeDetails: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+              />
+              Полные данные объявлений (описание, фото, владельцы, продавец) — дороже
+            </label>
+          ) : (
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={bool(source.config, 'fetchDetails', false)}
+                onChange={(e) => onPatch({ fetchDetails: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+              />
+              Загружать страницы объявлений (описание, характеристики, отчёт)
+            </label>
+          )}
+
+          {brands.length > 0 && (
+            <div>
+              <span className="label">Марки ({brands.length})</span>
+              <p className="text-sm text-slate-600">{brands.join(', ')}</p>
+            </div>
+          )}
+
+          {cities.length > 0 && (
+            <div>
+              <span className="label">Города ({cities.length})</span>
+              <p className="text-sm text-slate-600">{cities.join(', ')}</p>
+            </div>
+          )}
+
+          {source.lastRunAt && <p className="text-xs text-slate-400">Последний запуск: {formatDateTime(source.lastRunAt)}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

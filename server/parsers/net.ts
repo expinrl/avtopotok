@@ -1,0 +1,315 @@
+import { ProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { config } from '../config';
+
+let dispatcher: ProxyAgent | undefined | null = null;
+
+function getDispatcher(): ProxyAgent | undefined {
+  if (dispatcher === null) {
+    dispatcher = config.httpProxy ? new ProxyAgent(config.httpProxy) : undefined;
+  }
+  return dispatcher;
+}
+
+export type HttpResponse = Awaited<ReturnType<typeof undiciFetch>>;
+
+/**
+ * fetch через один прокси из `HTTPS_PROXY` / `HTTP_PROXY` (если он задан).
+ * Используется для запросов, которые не должны идти через пул: robots.txt и
+ * прочие служебные обращения.
+ */
+export function httpFetch(url: string, init: UndiciRequestInit = {}): Promise<HttpResponse> {
+  const proxy = getDispatcher();
+  return undiciFetch(url, proxy ? { ...init, dispatcher: proxy } : init);
+}
+
+/** «1.2.3.4:8080», «http://1.2.3.4:8080», «https://user:pass@host:3128» → нормализованный адрес. */
+export function parseProxyList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const part of raw.split(/[\s,;]+/)) {
+    const value = part.trim();
+    if (!value) continue;
+    const explicit = /^https?:\/\//i.test(value);
+    const url = explicit ? value : `http://${value}`;
+    try {
+      const parsed = new URL(url);
+      // Без схемы и без порта запись неоднозначна (это может быть и домен, и прокси) — пропускаем.
+      if (!parsed.hostname || (!parsed.port && !explicit) || parsed.port === '0') continue;
+      // href сохраняет логин и пароль прокси; убираем только завершающий слеш.
+      const normalized = parsed.pathname === '/' && !parsed.search ? parsed.href.slice(0, -1) : parsed.href;
+      if (!out.includes(normalized)) out.push(normalized);
+    } catch {
+      // Некорректная запись игнорируется.
+    }
+  }
+  return out;
+}
+
+export interface ProxyState {
+  url: string;
+  ok: boolean;
+  failures: number;
+  checkedAt: number;
+}
+
+export type ProxyChecker = (url: string) => Promise<boolean>;
+
+/**
+ * Пул прокси для запросов к площадкам. Один хост старается ходить через один и тот же
+ * прокси (сессия), неисправные прокси исключаются и периодически проверяются снова.
+ */
+export class ProxyPool {
+  private entries: ProxyState[];
+  private readonly sticky = new Map<string, string>();
+  private cursor = 0;
+
+  constructor(urls: string[], private readonly check: ProxyChecker = checkProxy) {
+    this.entries = urls.map((url) => ({ url, ok: false, failures: 0, checkedAt: 0 }));
+  }
+
+  get size(): number {
+    return this.entries.length;
+  }
+
+  get healthy(): number {
+    return this.entries.filter((e) => e.ok).length;
+  }
+
+  snapshot(): ProxyState[] {
+    return this.entries.map((e) => ({ ...e }));
+  }
+
+  /** Прокси для хоста; `exclude` — уже испробованные в этом запросе. */
+  pick(host: string, exclude?: ReadonlySet<string>): string | null {
+    if (this.entries.length === 0) return null;
+    const current = this.sticky.get(host);
+    const currentEntry = current ? this.entries.find((e) => e.url === current) : undefined;
+    if (currentEntry?.ok && !exclude?.has(currentEntry.url)) return currentEntry.url;
+
+    const n = this.entries.length;
+    for (let i = 0; i < n; i++) {
+      const entry = this.entries[(this.cursor + i) % n];
+      if (!entry.ok || exclude?.has(entry.url)) continue;
+      this.cursor = (this.cursor + i + 1) % n;
+      this.sticky.set(host, entry.url);
+      return entry.url;
+    }
+    return null;
+  }
+
+  /**
+   * Заменяет набор адресов (например, после пересборки списка выходов). Уже известные адреса
+   * сохраняют своё состояние, новые появляются как непроверенные.
+   */
+  setUrls(urls: string[]): void {
+    const known = new Map(this.entries.map((e) => [e.url, e]));
+    const entries = urls.map((url) => known.get(url) ?? { url, ok: false, failures: 0, checkedAt: 0 });
+    this.entries = entries;
+    if (this.cursor >= entries.length) this.cursor = 0;
+    for (const host of [...this.sticky.keys()]) {
+      if (!entries.some((e) => e.url === this.sticky.get(host) && e.ok)) this.sticky.delete(host);
+    }
+  }
+
+  report(url: string, ok: boolean): void {
+    const entry = this.entries.find((e) => e.url === url);
+    if (!entry) return;
+    if (ok) {
+      entry.ok = true;
+      entry.failures = 0;
+    } else {
+      entry.ok = false;
+      entry.failures += 1;
+    }
+    entry.checkedAt = Date.now();
+  }
+
+  /** Проверяет недоступные и давно не проверявшиеся прокси; возвращает число смен статуса. */
+  async refresh(maxAgeMs = 10 * 60_000): Promise<number> {
+    const now = Date.now();
+    const due = this.entries.filter((e) => !e.ok || now - e.checkedAt > maxAgeMs);
+    let changed = 0;
+    await Promise.all(
+      due.map(async (entry) => {
+        const was = entry.ok;
+        const ok = await this.check(entry.url);
+        this.report(entry.url, ok);
+        if (ok !== was) changed += 1;
+      }),
+    );
+    return changed;
+  }
+}
+
+const agents = new Map<string, ProxyAgent>();
+
+function agentFor(proxyUrl: string): ProxyAgent {
+  let agent = agents.get(proxyUrl);
+  if (!agent) {
+    agent = new ProxyAgent({ uri: proxyUrl, connect: { timeout: 10_000 } });
+    agents.set(proxyUrl, agent);
+  }
+  return agent;
+}
+
+/** Жива ли связка «прокси → HTTPS»: проверяем на нейтральном адресе. */
+export async function checkProxy(proxyUrl: string, timeoutMs = 12_000): Promise<boolean> {
+  try {
+    const res = await undiciFetch('https://example.com/', {
+      dispatcher: agentFor(proxyUrl),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'follow',
+    });
+    await res.arrayBuffer();
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ошибка связи с прокси или через прокси. Отмена пользователем (AbortError) ошибкой
+ * прокси не считается; таймаут запроса — считается (прокси слишком медленный).
+ */
+export function isProxyFailure(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string; code?: string; cause?: unknown };
+  if (e.name === 'AbortError') return false;
+  if (e.name === 'TimeoutError') return true;
+  const cause = e.cause as { code?: string; message?: string } | undefined;
+  const code = cause?.code ?? e.code ?? '';
+  const message = `${e.message ?? ''} ${cause?.message ?? ''}`;
+  if (/^(ECONN|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_)/.test(code)) return true;
+  return /proxy response|tunnel|socket hang up/i.test(message);
+}
+
+function failureReason(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'ошибка связи';
+  const e = err as { message?: string; cause?: unknown };
+  const cause = e.cause as { message?: string; code?: string } | undefined;
+  return cause?.message ?? cause?.code ?? e.message ?? 'ошибка связи';
+}
+
+let pool: ProxyPool | null = null;
+let healthTimer: NodeJS.Timeout | null = null;
+let lastDirectLog = 0;
+const MAX_PROXY_ATTEMPTS = 3;
+
+function log(message: string): void {
+  console.log(`[proxy] ${message}`);
+}
+
+/** Создаёт пул из `HTTPS_PROXY_LIST`, проверяет прокси и запускает фоновую проверку. */
+export async function initProxyPool(): Promise<void> {
+  const urls = parseProxyList(config.httpProxyList);
+  if (urls.length === 0) return;
+  pool = new ProxyPool(urls);
+  await pool.refresh();
+  log(`доступно ${pool.healthy} из ${pool.size}`);
+  if (healthTimer) clearInterval(healthTimer);
+  healthTimer = setInterval(() => {
+    void pool?.refresh().then((changed) => {
+      if (changed > 0 && pool) log(`доступно ${pool.healthy} из ${pool.size}`);
+    });
+  }, 3 * 60_000);
+  healthTimer.unref();
+}
+
+export function stopProxyPool(): void {
+  if (healthTimer) clearInterval(healthTimer);
+  healthTimer = null;
+}
+
+function mask(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.username ? '***@' : ''}${parsed.host}`;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Обновляет набор адресов пула на лету (VPN-выходы приходят и уходят). Пул создаётся,
+ * если его ещё не было, и новые адреса сразу проверяются.
+ */
+export async function updateProxyList(urls: string[]): Promise<{ total: number; healthy: number }> {
+  if (urls.length === 0 && !pool) return { total: 0, healthy: 0 };
+  if (!pool) pool = new ProxyPool(urls);
+  else pool.setUrls(urls);
+  await pool.refresh();
+  const result = { total: pool.size, healthy: pool.healthy };
+  log(`доступно ${result.healthy} из ${result.total}`);
+  return result;
+}
+
+/** Адреса, которые сейчас в пуле (для отладки и интерфейса). */
+export function proxyPoolUrls(): string[] {
+  return pool?.snapshot().map((e) => e.url) ?? [];
+}
+
+/** Состояние пула для интерфейса. */
+export function proxyPoolStatus(): { total: number; healthy: number; proxies: { url: string; ok: boolean }[] } {
+  if (!pool) return { total: 0, healthy: 0, proxies: [] };
+  return {
+    total: pool.size,
+    healthy: pool.healthy,
+    proxies: pool.snapshot().map((e) => ({ url: mask(e.url), ok: e.ok })),
+  };
+}
+
+/** Прокси из пула для хоста (`exclude` — уже испробованные); null, если пула нет. */
+export function pickProxy(host: string, exclude?: ReadonlySet<string>): string | null {
+  return pool?.pick(host, exclude) ?? null;
+}
+
+/** Сообщает пулу результат запроса через прокси. */
+export function reportProxy(url: string, ok: boolean): void {
+  pool?.report(url, ok);
+}
+
+export function hasHttpProxy(): boolean {
+  return Boolean(config.httpProxy) || (pool?.size ?? 0) > 0;
+}
+
+/** Таймаут запроса к площадке: через пул прокси ответы приходят заметно дольше. */
+export function siteTimeoutMs(): number {
+  return pool && pool.size > 0 ? Math.max(config.requestTimeoutMs, config.proxyRequestTimeoutMs) : config.requestTimeoutMs;
+}
+
+/**
+ * Запрос к площадке. Если задан пул прокси, запрос идёт через него: сначала через
+ * закреплённый за хостом прокси, при ошибке связи — через следующий. Если пул пуст
+ * или ни один прокси не доступен — напрямую (или через `HTTPS_PROXY`).
+ */
+export async function siteFetch(url: string, init: UndiciRequestInit = {}): Promise<HttpResponse> {
+  if (!pool || pool.size === 0) return httpFetch(url, init);
+  const host = new URL(url).host;
+  const tried = new Set<string>();
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < MAX_PROXY_ATTEMPTS; attempt++) {
+    const proxy = pool.pick(host, tried);
+    if (!proxy) break;
+    tried.add(proxy);
+    try {
+      const res = await undiciFetch(url, { ...init, dispatcher: agentFor(proxy) });
+      pool.report(proxy, true);
+      return res;
+    } catch (err) {
+      if (!isProxyFailure(err)) throw err;
+      lastError = err;
+      pool.report(proxy, false);
+      const reason = failureReason(err);
+      log(`${mask(proxy)} недоступен (${reason}), доступно ${pool.healthy} из ${pool.size}`);
+    }
+  }
+
+  if (lastError) throw lastError;
+  // Ни один прокси не доступен — пробуем напрямую (не чаще одной записи в минуту).
+  if (Date.now() - lastDirectLog > 60_000) {
+    lastDirectLog = Date.now();
+    log('нет доступных прокси — запрос напрямую');
+  }
+  return httpFetch(url, init);
+}

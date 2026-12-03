@@ -1,0 +1,46 @@
+import { createApp } from './app';
+import { config } from './config';
+import { getDb } from './db';
+import { startScheduler, stopScheduler } from './parsers/registry';
+import { initProxyPool, stopProxyPool, updateProxyList } from './parsers/net';
+import { closeBrowser } from './parsers/browser';
+import { onVpnRefreshed, startVpnManager, stopVpnManager } from './parsers/vpn-manager';
+
+getDb();
+await initProxyPool();
+
+// Бесплатные российские выходы (igareck/vpn-configs-for-russia): менеджер сам скачивает подписки,
+// поднимает Xray и проверяет, что через выход открывается Авито.
+function applyVpnExits(ports: number[]): void {
+  const base = (process.env.HTTPS_PROXY_LIST ?? process.env.PROXY_LIST ?? '')
+    .split(/[\s,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (/^https?:\/\//i.test(s) ? s : `http://${s}`));
+  void updateProxyList([...base, ...ports.map((port) => `http://127.0.0.1:${port}`)]);
+}
+onVpnRefreshed(applyVpnExits);
+await startVpnManager(applyVpnExits);
+
+const app = createApp();
+const server = app.listen(config.port, config.host, () => {
+  console.log(`АвтоПоток: сервер запущен на http://${config.host}:${config.port}`);
+  console.log(`База данных: ${config.dbPath}`);
+  console.log(`robots.txt: ${config.respectRobots ? 'соблюдается' : 'игнорируется'}`);
+  if (config.scheduler) {
+    console.log('Планировщик источников запущен');
+    startScheduler();
+  }
+});
+
+function shutdown(): void {
+  stopScheduler();
+  stopProxyPool();
+  stopVpnManager();
+  void closeBrowser();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

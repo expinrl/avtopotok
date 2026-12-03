@@ -1,0 +1,680 @@
+{
+  "cookies": [
+    {
+      "name": "autoru_gdpr",
+      "value": "1",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_ym_uid",
+      "value": "1796287291910866980",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1827823382.467823,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "sync_cookie_csrf",
+      "value": "3907562594fake",
+      "domain": ".mc.yandex.com",
+      "path": "/",
+      "expires": 1796287891,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "bh",
+      "value": "EiciQ2hyb21pdW0iO3Y9IjE1OSIsICJOb3QvQSlCcmFuZCI7dj0iOCIqAj8wOgkiV2luZG93cyJgu9bE2AZqHtzK4f8IktihsQOfz+HqA/v68OcN6//99g+kmM2HCA==",
+      "domain": ".yandex.com",
+      "path": "/",
+      "expires": 1830847291.670428,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_ym_isad",
+      "value": "2",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1796359291,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "pi",
+      "value": "JxMIf3s+A4gmw6vlVAk05f+6+t4k1LoHkncFvyPGsK4gwmh3CZJcus4VOx7NWGKka0gzUdLofszUYHRIvAgIlE0aZ0k=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847291.793848,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None",
+      "partitionKey": "https://auto.ru",
+      "_crHasCrossSiteAncestor": true
+    },
+    {
+      "name": "i",
+      "value": "Odw6YgFPD2kmeJejY4hQXy3jZA1zl5ZDdrO7+yvYDD5sXOhABt6THtC25GxsmVOsD5EKY3Ig7aeEYrTFG91DGkMk2Ig=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847291.793961,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yandexuid",
+      "value": "6130420791796287291",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1827823308,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yashr",
+      "value": "8506011831796287291",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1827823291,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None",
+      "partitionKey": "https://auto.ru",
+      "_crHasCrossSiteAncestor": true
+    },
+    {
+      "name": "sync_cookie_csrf",
+      "value": "3401028767fake",
+      "domain": ".mc.yandex.ru",
+      "path": "/",
+      "expires": 1796287891,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_yasc",
+      "value": "wZhoQNN/9WhVasHHE9bfZeHUqJjQyuKjGMi6jP5BIZAXOsNYHDG4Ej22JZA6BIlN5eXkrBk=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847291.873252,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yabs-sid",
+      "value": "677975581796287293",
+      "domain": "mc.yandex.com",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "i",
+      "value": "ON95OZw75oGgudW8Mj95TSL6FU2XdIVu1zr0REKZgk441/VLR+CX8rwabyqvqIcr1Z++cj5IOlAAAZbBEZqvOMJVC3I=",
+      "domain": ".yandex.com",
+      "path": "/",
+      "expires": 1830847293.674131,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yandexuid",
+      "value": "2199849611796287293",
+      "domain": ".yandex.com",
+      "path": "/",
+      "expires": 1830847293.67419,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yuidss",
+      "value": "2199849611796287293",
+      "domain": ".yandex.com",
+      "path": "/",
+      "expires": 1827823293,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "ymex",
+      "value": "1827823293.yrts.1796287293#1827823293.yrtsi.1796287293",
+      "domain": ".yandex.com",
+      "path": "/",
+      "expires": 1827823293,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "receive-cookie-deprecation",
+      "value": "1",
+      "domain": ".yandex.com",
+      "path": "/",
+      "expires": 1827823297,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None",
+      "partitionKey": "https://auto.ru",
+      "_crHasCrossSiteAncestor": true
+    },
+    {
+      "name": "gdpr_popup",
+      "value": "1",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "gdpr_popup",
+      "value": "1",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "spravka",
+      "value": "dD0xNzk2Mjg3Mjk4O2k9MTM2LjY5LjIzNy4yMTM7RD1DMEEzRDA5QjdENjFFODUyNjY1NDhDREE0N0RFOTkwNDU4NUQ5MDlFNDQyNzlGMUU0MzNFRkUzMkQ1MjE5QThGNjg5QjkyRjlENDI2Q0Q5QkJEQTk4NkZGN0EwMTE4RTVCQkU5MkQ2QjMxRDFFNEY3M0IxNTFBNjc4NjIyMENCMkE4ODBCMEUwQ0I4MUEyQjVFOTt1PTE3OTYyODcyOTg5MjA4ODMxMzk7aD1iNzMyMjNjZGY1ZWJjOWJhMDNkMDE0OTk2NGZkMWU4Mg==",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1798879298.918235,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "yandexuid",
+      "value": "2037602771796287299",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847299.170224,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "suid",
+      "value": "086ace9d1a0fbed2f92fc9fd0fe584d9.83e6031715b06ce31f73caef7214b90d",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1827823299.170325,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "_csrf_token",
+      "value": "085ac87014c283d5fc660f6d25523dc6c494125057a34ef1",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "autoru_sid",
+      "value": "a%3Ag6b112b432gbkbkvt8aivf1j22si5ku3.587904f176b01a910b833858688eb407%7C1796287299129.604800.ps84PyK4nkcu15FcbWQlWQ.42A9GlT7IZpK7RYr_2CAXs3zcwCzOuIMkV4VaBC9Etk",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1797496899.170376,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "autoruuid",
+      "value": "g6b112b432gbkbkvt8aivf1j22si5ku3.587904f176b01a910b833858688eb407",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1797496899.170414,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "from",
+      "value": "direct",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "layout-config",
+      "value": "{\"screen_height\":768,\"screen_width\":1366,\"win_width\":1366,\"win_height\":768}",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1827823383,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "pcuid_context",
+      "value": "5871705851796287299",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847300.031286,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "is_gdpr",
+      "value": "0",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847302.172975,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "is_gdpr_b",
+      "value": "CLGFZxDrqgM=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847302.173048,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "__P__wuid",
+      "value": "4b99d5eeda12fc1a2b85688e8af55b51",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847306.875953,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "stDeIdU",
+      "value": "4b99d5eeda12fc1a2b85688e8af55b51",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847306.876138,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "vIdUid",
+      "value": "fc572505-5261-49e0-9c52-633db75c1b75",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847306.877842,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "stSeStTi",
+      "value": "1796287306878",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847306.878879,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_TADUID",
+      "value": "2077313297234255831",
+      "domain": ".targetads.io",
+      "path": "/",
+      "expires": 1827823384.672688,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yabs-sid",
+      "value": "1195802561796287308",
+      "domain": "mc.yandex.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yuidss",
+      "value": "6130420791796287291",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1827823308,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "ymex",
+      "value": "1827823308.yrts.1796287308",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1827823308,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "receive-cookie-deprecation",
+      "value": "1",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1827823399,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None",
+      "partitionKey": "https://auto.ru",
+      "_crHasCrossSiteAncestor": true
+    },
+    {
+      "name": "popups-promo-katry-2026-shown-count",
+      "value": "1",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1797151308.545687,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "marketing_session_shown",
+      "value": "1",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1796289184,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "fp",
+      "value": "39721faacc8935a00cfa1217f218e90a%7C1796287309302",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1798879309.545727,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "t-cookie",
+      "value": "4186724a-dde5-4a1d-90f7-aff0e2a0a8f8",
+      "domain": "web2web.tbank-online.com",
+      "path": "/",
+      "expires": 1830847385.894979,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "Fuuid",
+      "value": "4fb649a2-ab84-4b56-80a7-70beefb81604,1796287310",
+      "domain": "auto.ru",
+      "path": "/",
+      "expires": 1830847385.643023,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "cycada",
+      "value": "jHEvnXuaToZu+VnMk0FGWhIAvg3X0Prct0H7XqmtOng=",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1797496937.38072,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_yasc",
+      "value": "Yu3sKeEhJsR4bt2nI1pGv7BC4uE18YWOLyisxfJqi2/ePloypnsBxKtu3N0xum7cccu6DBmJz6q1GTFx71fYE9Pvjtokxo9O+LIjNCSJf6bYsLGKW0bEDtB/ROyzILiwrnZerFWkMeoxPArJKpJxty4zDy/3omSqgEgt02G4lF93f0w0a8oHQQ==.MTc5NjI4NzI5MTUyOQ==",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847337.672187,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "_ym_d",
+      "value": "1796287382",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1827823382.467858,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "stLaEvTi",
+      "value": "1796287384126",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1830847384.127796,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "autoru_crashreport",
+      "value": "{%22route_name%22:%22listing%22%2C%22app_id%22:%22af-desktop-search%22%2C%22time_spent%22:%221%22}",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1796805784,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "count-visits",
+      "value": "2",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": 1796331600,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "from_lifetime",
+      "value": "1796287385222",
+      "domain": ".auto.ru",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "bh",
+      "value": "EiciQ2hyb21pdW0iO3Y9IjE1OSIsICJOb3QvQSlCcmFuZCI7dj0iOCIaA3g4NiIMMTU5LjAuODE1NC42KgI/MDoJIldpbmRvd3MiQgQxMC4wSgI2NFI1IkNocm9taXVtIjt2PSIxNTkuMC44MTU0LjYiLCJOb3QvQSlCcmFuZCI7dj0iOC4wLjAuMCJgo9fE2AZqHtzK4f8IktihsQOfz+HqA/v68OcN6//99g+kmM2HCA==",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830847395.623005,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    }
+  ],
+  "origins": [
+    {
+      "origin": "https://auto.ru",
+      "localStorage": [
+        {
+          "name": "_tads_init",
+          "value": "[13682,{}]"
+        },
+        {
+          "name": "_tads13682_sid",
+          "value": "1601816852"
+        },
+        {
+          "name": "_tads_v_1831065944",
+          "value": "[-612132879]"
+        },
+        {
+          "name": "_ym105560523:0_reqNum",
+          "value": "1"
+        },
+        {
+          "name": "_ym_retryReqs",
+          "value": "{}"
+        },
+        {
+          "name": "countVisitsListing",
+          "value": "1"
+        },
+        {
+          "name": "beerka",
+          "value": "3.3.1"
+        },
+        {
+          "name": "lastActiveTabId",
+          "value": "d36490beba76e48a1c45164bf8499865"
+        },
+        {
+          "name": "_tads13682_cid",
+          "value": "2077313297234255831"
+        },
+        {
+          "name": "_ym22753222_lastHit",
+          "value": "1796287399432"
+        },
+        {
+          "name": "_ym148422_lsid",
+          "value": "543002352867"
+        },
+        {
+          "name": "_ym3_lsid",
+          "value": "244997046027"
+        },
+        {
+          "name": "_ym22753222:0_reqNum",
+          "value": "56"
+        },
+        {
+          "name": "_ym3:0_reqNum",
+          "value": "1"
+        },
+        {
+          "name": "_ym_synced",
+          "value": "{}"
+        },
+        {
+          "name": "_ym148440_lsid",
+          "value": "1564729813430"
+        },
+        {
+          "name": "_tads_lt_633085827",
+          "value": "1796287384129"
+        },
+        {
+          "name": "user_session",
+          "value": "{\"openedAt\":1796287308925,\"updatedAt\":1796287384991,\"visits\":1,\"autoPopupShown\":false}"
+        },
+        {
+          "name": "_ym_wasSynced",
+          "value": "{\"time\":1796287293888,\"params\":{\"webvisor\":{\"ad_recp\":\"0\",\"recp\":\"0\"},\"sbp\":{\"a\":\"Tcny2K5BWpYsVzXl7r70XmEFxhP5TWCn91XaloVV5vueFErMKiVtQ75pBMS6nJNS\",\"b\":\"AsAOLBponppZJCEKMCfnzb0qHu4PnqYycdRkIb4iju2AaiqVhbmPjEEkmGUCWDRF\"},\"eu\":2,\"region\":\"US\",\"nss\":1,\"hittoken\":\"1796287293_d843dcd7770dded2637b2e751c9379d06751f50b909d9210cbefd8416355cf0a\",\"oauth\":1,\"wstoken\":\"11222.EoypKsm6lyqxTCLutPp_qURn6Ky2CS7Z2GFREuoGLdya7fV5gcb-KqR5KAJQNH0QuFT8q5Or7mfuVjS1uWqJ0A,,.TABThYomfTlUHX6Jl3fheFFl3Jc,\",\"ewd\":1,\"hidv2\":\"7188013092220698939\",\"ymclid\":\"7188013092220698939\"}}"
+        },
+        {
+          "name": "_ym22753222_lsid",
+          "value": "1071248989423"
+        },
+        {
+          "name": "_ym105560523_lsid",
+          "value": "377054344302"
+        },
+        {
+          "name": "_ym_uid",
+          "value": "\"1796287291910866980\""
+        },
+        {
+          "name": "_tads13682_settings",
+          "value": "{}"
+        },
+        {
+          "name": "__pcode_freq_storage__",
+          "value": "{}"
+        },
+        {
+          "name": "antibot_user_agent_id",
+          "value": "4d6e387d-5842-4c58-85a3-06188e6c00fc"
+        },
+        {
+          "name": "Fuuid",
+          "value": "4fb649a2-ab84-4b56-80a7-70beefb81604,1796287310"
+        },
+        {
+          "name": "_ym148440:1_reqNum",
+          "value": "4"
+        },
+        {
+          "name": "_ym148422:1_reqNum",
+          "value": "4"
+        }
+      ]
+    },
+    {
+      "origin": "https://smartcaptcha.cloud.yandex.ru",
+      "localStorage": [
+        {
+          "name": "_ym_synced",
+          "value": "{}"
+        },
+        {
+          "name": "_ym_uid",
+          "value": "\"1796287297743390198\""
+        },
+        {
+          "name": "_ym_retryReqs",
+          "value": "{}"
+        },
+        {
+          "name": "_ym3_lsid",
+          "value": "1721567702698"
+        },
+        {
+          "name": "_ym_wasSynced",
+          "value": "{\"time\":1796287297332,\"params\":{\"webvisor\":{\"ad_recp\":\"0\",\"recp\":\"0\"},\"sbp\":{\"a\":\"aofopLz+AAbFwaHBdlAHxdg43afVvtA9J4lOXUZVZ3iZg4e1vRNUGb7XG/8QVPcZ\",\"b\":\"vcxVH1QYqpwgxMocl5q2mLG5PpABGF5acMIBYEQ6NuayLpxqBcEYI2PLpqnIvXHK\"},\"eu\":2,\"region\":\"US\",\"hittoken\":\"1796287297_0bacb55c107e0a140e2d733bae356282059dd6dbfc970302e42e455dceff1ea2\",\"wstoken\":\"11222.Vy07QpMP7SzM1ZkYUY1EBJVyg_Rmkff2NaqO5Dw8JLnJ1omacnBVHEZPSZjZpmzNBsfsZWX8hocTgT34ixOVwOU6ICcb7I6uXLpcbGPKE1_QhQbv3oM-bg8emQtCP6-W.vPauw8BBfrasDM745mjhNJAXjvM,\",\"ewd\":1,\"hidv2\":\"7188013994846454075\",\"ymclid\":\"7188013994846454075\"}}"
+        },
+        {
+          "name": "_ym3:0_reqNum",
+          "value": "1"
+        }
+      ]
+    }
+  ]
+}

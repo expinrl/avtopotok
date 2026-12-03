@@ -1,0 +1,13 @@
+HTTP/1.1 200 Connection established
+
+HTTP/2 200 
+server: ycalb
+date: Thu, 03 Dec 2026 08:32:47 GMT
+content-type: text/html
+content-length: 42428
+x-yandex-captcha: captcha
+access-control-allow-origin: yastatic.net
+cache-control: private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0
+x-forwardtouser-y: 1
+strict-transport-security: max-age=604800
+

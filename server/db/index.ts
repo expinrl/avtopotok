@@ -1,0 +1,128 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { config } from '../config';
+
+let db: Database.Database | null = null;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS listings (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  brand TEXT NOT NULL,
+  model TEXT NOT NULL,
+  generation TEXT,
+  year INTEGER NOT NULL,
+  price INTEGER NOT NULL,
+  mileage INTEGER,
+  engine_type TEXT,
+  engine_volume REAL,
+  engine_power INTEGER,
+  transmission TEXT,
+  drive TEXT,
+  body_type TEXT,
+  color TEXT,
+  region TEXT,
+  city TEXT,
+  seller_type TEXT,
+  seller_name TEXT,
+  description TEXT,
+  photos TEXT NOT NULL DEFAULT '[]',
+  vin TEXT,
+  vin_report TEXT,
+  owners INTEGER,
+  published_at TEXT,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  is_demo INTEGER NOT NULL DEFAULT 0,
+  fingerprint TEXT,
+  detail_fetched_at TEXT,
+  fair_price INTEGER,
+  price_low INTEGER,
+  price_high INTEGER,
+  comparables_count INTEGER,
+  delta_percent REAL,
+  liquidity_score INTEGER,
+  traffic_light TEXT,
+  valuation_basis TEXT,
+  check_json TEXT,
+  metrics_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_listings_source ON listings(source, source_id);
+CREATE INDEX IF NOT EXISTS idx_listings_feed ON listings(status, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_listings_brand_model ON listings(brand, model, year);
+CREATE INDEX IF NOT EXISTS idx_listings_region ON listings(region);
+CREATE INDEX IF NOT EXISTS idx_listings_fingerprint ON listings(fingerprint);
+CREATE INDEX IF NOT EXISTS idx_listings_delta ON listings(delta_percent);
+CREATE INDEX IF NOT EXISTS idx_listings_seen ON listings(source, status, last_seen_at);
+
+CREATE TABLE IF NOT EXISTS price_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  listing_id TEXT NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+  price INTEGER NOT NULL,
+  changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_price_history_listing ON price_history(listing_id, changed_at);
+
+CREATE TABLE IF NOT EXISTS source_state (
+  source TEXT PRIMARY KEY,
+  config TEXT NOT NULL,
+  last_run_at TEXT,
+  last_status TEXT,
+  last_error TEXT,
+  last_stats TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS source_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status TEXT NOT NULL,
+  fetched INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL DEFAULT 0,
+  price_changes INTEGER NOT NULL DEFAULT 0,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_source_runs ON source_runs(source, started_at DESC);
+CREATE TABLE IF NOT EXISTS make_catalog (
+  source TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  name TEXT NOT NULL,
+  models_count INTEGER,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (source, slug)
+);
+`;
+
+/** Добавляет колонки, которых нет в старых базах. */
+function migrate(db: Database.Database): void {
+  const columns = new Set((db.prepare('PRAGMA table_info(listings)').all() as { name: string }[]).map((c) => c.name));
+  if (!columns.has('valuation_basis')) {
+    db.exec('ALTER TABLE listings ADD COLUMN valuation_basis TEXT');
+  }
+}
+
+export function getDb(): Database.Database {
+  if (!db) {
+    fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
+    db = new Database(config.dbPath);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.pragma('synchronous = NORMAL');
+    db.exec(SCHEMA);
+    migrate(db);
+  }
+  return db;
+}
+
+export function closeDb(): void {
+  db?.close();
+  db = null;
+}

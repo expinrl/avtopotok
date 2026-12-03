@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import { parseSubscription, uriToConfig } from '../server/parsers/vpn-configs';
+import { ProxyPool, parseProxyList } from '../server/parsers/net';
+
+const VLESS_REALITY =
+  'vless://8f5b7a2e-6a1f-4d4c-9a1c-3d2b1c0a9e11@177.3.213.177:8444?security=reality&sni=yastatic.net&fp=chrome&pbk=0oTkcqwLTUNLnSOP-VUWErmy6usAIg-biBE6ioZO-Vo&sid=8debcf36f1cc69ff&type=tcp&headerType=none&flow=xtls-rprx-vision#%F0%9F%87%B7%F0%9F%87%BA%20RU';
+
+describe('parseSubscription', () => {
+  it('разбирает vless:// и собирает outbound Xray с Reality', () => {
+    const config = uriToConfig(VLESS_REALITY, 23_456);
+    expect(config).not.toBeNull();
+    expect(config!.name).toBe('yastatic.net 177.3.213.177:8444');
+    expect(config!.port).toBe(23_456);
+    const outbound = (config!.config.outbounds as Record<string, unknown>[])[0];
+    expect(outbound.protocol).toBe('vless');
+    const users = (outbound.settings as { vnext: { users: Record<string, unknown>[] }[] }).vnext[0].users;
+    expect(users[0]).toMatchObject({ id: '8f5b7a2e-6a1f-4d4c-9a1c-3d2b1c0a9e11', flow: 'xtls-rprx-vision' });
+    const stream = outbound.streamSettings as Record<string, Record<string, unknown>>;
+    expect(stream.security).toBe('reality');
+    expect(stream.realitySettings).toMatchObject({
+      serverName: 'yastatic.net',
+      publicKey: '0oTkcqwLTUNLnSOP-VUWErmy6usAIg-biBE6ioZO-Vo',
+      shortId: '8debcf36f1cc69ff',
+    });
+    const inbound = (config!.config.inbounds as Record<string, unknown>[])[0];
+    expect(inbound).toMatchObject({ port: 23_456, listen: '127.0.0.1', protocol: 'http' });
+  });
+
+  it('поддерживает ws, grpc и xhttp-транспорты', () => {
+    const ws = uriToConfig('vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?type=ws&security=tls&sni=example.org&path=%2Fws#ws', 20_001);
+    expect((ws!.config.outbounds as Record<string, unknown>[])[0].streamSettings).toMatchObject({
+      network: 'ws',
+      wsSettings: { path: '/ws' },
+    });
+    const grpc = uriToConfig('vless://11111111-2222-3333-4444-555555555555@2.3.4.5:443?type=grpc&security=reality&sni=vk.com&pbk=abc&sid=01&serviceName=grpcsvc#g', 20_002);
+    expect((grpc!.config.outbounds as Record<string, unknown>[])[0].streamSettings).toMatchObject({
+      network: 'grpc',
+      grpcSettings: { serviceName: 'grpcsvc' },
+    });
+    const xhttp = uriToConfig('vless://11111111-2222-3333-4444-555555555555@3.4.5.6:443?type=xhttp&security=reality&sni=yandex.ru&pbk=abc&sid=02&path=%2Fx#x', 20_003);
+    expect((xhttp!.config.outbounds as Record<string, unknown>[])[0].streamSettings).toMatchObject({
+      network: 'xhttp',
+      xhttpSettings: { path: '/x' },
+    });
+  });
+
+  it('пропускает комментарии, дубликаты и неизвестные протоколы', () => {
+    const text = [
+      '# profile-title: WHITE LISTS',
+      '# profile-update-interval: 1',
+      VLESS_REALITY,
+      VLESS_REALITY,
+      'hy2://something',
+      '',
+    ].join('\n');
+    const configs = parseSubscription(text);
+    expect(configs).toHaveLength(1);
+    expect(configs[0].port).toBeGreaterThanOrEqual(20_000);
+    expect(configs[0].port).toBeLessThan(40_000);
+  });
+
+  it('каждому адресу даёт свой стабильный порт', () => {
+    const first = parseSubscription(VLESS_REALITY)[0].port;
+    const second = parseSubscription(VLESS_REALITY)[0].port;
+    expect(first).toBe(second);
+    const other = parseSubscription(VLESS_REALITY.replace('177.3.213.177', '177.3.213.178'))[0].port;
+    expect(other).not.toBe(first);
+  });
+
+  it('разбирает trojan и shadowsocks', () => {
+    const trojan = uriToConfig('trojan://secret@5.6.7.8:443?sni=t.example&type=tcp#tr', 20_010);
+    expect((trojan!.config.outbounds as Record<string, unknown>[])[0]).toMatchObject({
+      protocol: 'trojan',
+      settings: { servers: [{ address: '5.6.7.8', port: 443, password: 'secret' }] },
+    });
+    const ss = uriToConfig(`ss://${Buffer.from('aes-256-gcm:pw').toString('base64')}@9.9.9.9:8388#ss`, 20_011);
+    expect((ss!.config.outbounds as Record<string, unknown>[])[0]).toMatchObject({
+      protocol: 'shadowsocks',
+      settings: { servers: [{ address: '9.9.9.9', port: 8388, method: 'aes-256-gcm', password: 'pw' }] },
+    });
+  });
+
+  it('не падает на битых строках', () => {
+    expect(uriToConfig('vless://broken', 20_020)).toBeNull();
+    expect(uriToConfig('ss://not-base64', 20_021)).toBeNull();
+    expect(parseSubscription('vless://broken\nvmess://broken')).toEqual([]);
+  });
+});
+
+describe('ProxyPool.setUrls', () => {
+  it('подменяет набор адресов, сохраняя состояние известных', async () => {
+    const pool = new ProxyPool(['http://1.1.1.1:1', 'http://2.2.2.2:2'], async () => true);
+    await pool.refresh();
+    pool.report('http://1.1.1.1:1', false);
+    expect(pool.snapshot()).toEqual([
+      { url: 'http://1.1.1.1:1', ok: false, failures: 1, checkedAt: expect.any(Number) },
+      { url: 'http://2.2.2.2:2', ok: true, failures: 0, checkedAt: expect.any(Number) },
+    ]);
+
+    pool.setUrls(['http://1.1.1.1:1', 'http://127.0.0.1:20123']);
+    expect(pool.size).toBe(2);
+    expect(pool.healthy).toBe(0);
+    expect(pool.pick('www.avito.ru')).toBeNull();
+
+    await pool.refresh();
+    expect(pool.healthy).toBe(2);
+    expect(parseProxyList('127.0.0.1:20123')).toEqual(['http://127.0.0.1:20123']);
+  });
+});

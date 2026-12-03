@@ -1,0 +1,426 @@
+import { Router } from 'express';
+import type { ListingFilters, SortOption, SourceId, TrafficLight } from '../../shared/types';
+import {
+  getCardsByIds,
+  getFacets,
+  getListingRow,
+  getModelOptions,
+  getPriceHistory,
+  getDuplicates,
+  getSourceCounts,
+  queryListings,
+  rowToCard,
+  upsertListings,
+} from '../db/repo';
+import { estimateValue } from '../services/valuation';
+import { getMarketOverview, getMetricsRows, getModelStats, invalidateMarketCache } from '../services/market';
+import { groupByBrand, groupByModel, recomputeMetrics } from '../services/metrics';
+import { checkByIdentifier, checkProviderInfo } from '../services/vinCheck';
+import { parseImport } from '../services/importer';
+import { addSseClient, sseClientCount } from '../services/events';
+import {
+  getAdapter,
+  getSourceAvailability,
+  getSourceLogs,
+  isRunning,
+  listSourceStatuses,
+  probeSource,
+  runSource,
+  updateSourceConfig,
+} from '../parsers/registry';
+import { getDb } from '../db';
+import { proxyPoolStatus } from '../parsers/net';
+import { refreshVpnNow, vpnState } from '../parsers/vpn-manager';
+import { loadMakeCatalog } from '../parsers/catalog';
+import { refreshMakeCatalog } from '../parsers/autoru';
+import { demoPhotoSvg } from '../services/demoPhoto';
+
+export const apiRouter = Router();
+
+type Query = Record<string, unknown>;
+
+function str(q: Query, key: string): string | undefined {
+  const value = q[key];
+  if (typeof value === 'string') return value.trim() || undefined;
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim() || undefined;
+  return undefined;
+}
+
+function num(q: Query, key: string): number | undefined {
+  const value = str(q, key);
+  if (value == null) return undefined;
+  const n = Number(value.replace(/\s/g, ''));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function list(q: Query, key: string): string[] | undefined {
+  const value = q[key];
+  const raw: string[] = [];
+  if (typeof value === 'string') raw.push(...value.split(','));
+  else if (Array.isArray(value)) {
+    for (const item of value) if (typeof item === 'string') raw.push(...item.split(','));
+  }
+  const out = raw.map((s) => s.trim()).filter(Boolean);
+  return out.length ? out : undefined;
+}
+
+const SORTS: SortOption[] = ['new', 'price_asc', 'price_desc', 'year_desc', 'year_asc', 'mileage_asc', 'discount', 'liquidity'];
+const TRAFFIC: TrafficLight[] = ['green', 'yellow', 'red', 'gray'];
+
+export function parseFilters(q: Query): ListingFilters {
+  const sort = str(q, 'sort') as SortOption | undefined;
+  const sellerType = str(q, 'sellerType');
+  const status = str(q, 'status');
+  return {
+    query: str(q, 'query'),
+    sources: list(q, 'sources') as SourceId[] | undefined,
+    brands: list(q, 'brands'),
+    models: list(q, 'models'),
+    regions: list(q, 'regions'),
+    bodyTypes: list(q, 'bodyTypes'),
+    transmissions: list(q, 'transmissions'),
+    engineTypes: list(q, 'engineTypes'),
+    drives: list(q, 'drives'),
+    traffic: list(q, 'traffic')?.filter((t): t is TrafficLight => TRAFFIC.includes(t as TrafficLight)),
+    yearFrom: num(q, 'yearFrom'),
+    yearTo: num(q, 'yearTo'),
+    priceFrom: num(q, 'priceFrom'),
+    priceTo: num(q, 'priceTo'),
+    mileageFrom: num(q, 'mileageFrom'),
+    mileageTo: num(q, 'mileageTo'),
+    sellerType: sellerType === 'private' || sellerType === 'dealer' ? sellerType : undefined,
+    belowMarket: num(q, 'belowMarket'),
+    status: status === 'active' || status === 'removed' || status === 'sold' ? status : undefined,
+    since: str(q, 'since'),
+    ids: list(q, 'ids'),
+    sort: sort && SORTS.includes(sort) ? sort : 'new',
+    page: num(q, 'page'),
+    limit: num(q, 'limit'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Объявления
+// ---------------------------------------------------------------------------
+
+apiRouter.get('/listings', (req, res) => {
+  res.json(queryListings(parseFilters(req.query as Query)));
+});
+
+apiRouter.get('/listings/facets', (req, res) => {
+  res.json(getFacets(str(req.query as Query, 'brand')));
+});
+
+apiRouter.get('/listings/:id', (req, res) => {
+  const row = getListingRow(req.params.id);
+  if (!row) {
+    res.status(404).json({ error: 'Объявление не найдено' });
+    return;
+  }
+
+  const card = rowToCard(row);
+  const rows = getMetricsRows();
+  const modelRows = groupByModel(rows).get(`${row.brand}\u0000${row.model}`) ?? [];
+  const brandRows = groupByBrand(rows).get(row.brand) ?? [];
+
+  const valuation = estimateValue(
+    {
+      brand: row.brand,
+      model: row.model,
+      year: row.year,
+      mileage: row.mileage,
+      region: row.region,
+      price: row.price,
+      excludeId: row.id,
+      bodyType: row.body_type,
+      transmission: row.transmission,
+      engineVolume: row.engine_volume,
+    },
+    modelRows,
+    brandRows,
+    modelRows,
+  );
+
+  let check = null;
+  if (row.check_json) {
+    try {
+      check = JSON.parse(row.check_json);
+    } catch {
+      check = null;
+    }
+  }
+  let vinReport = null;
+  if (row.vin_report) {
+    try {
+      vinReport = JSON.parse(row.vin_report);
+    } catch {
+      vinReport = null;
+    }
+  }
+
+  res.json({
+    ...card,
+    description: row.description,
+    vin: row.vin,
+    owners: row.owners,
+    priceHistory: getPriceHistory(row.id),
+    check,
+    valuation,
+    duplicates: getDuplicates(row),
+    vinReport,
+  });
+});
+
+apiRouter.post('/listings/by-ids', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 500) : [];
+  res.json({ items: getCardsByIds(ids) });
+});
+
+apiRouter.get('/models', (_req, res) => {
+  res.json({ items: getModelOptions() });
+});
+
+// ---------------------------------------------------------------------------
+// Оценка и рынок
+// ---------------------------------------------------------------------------
+
+apiRouter.post('/valuation', (req, res) => {
+  const body = req.body ?? {};
+  const brand = String(body.brand ?? '').trim();
+  const model = String(body.model ?? '').trim();
+  const year = Number(body.year);
+  const mileage = body.mileage == null || body.mileage === '' ? null : Number(body.mileage);
+  const price = body.price == null || body.price === '' ? null : Number(body.price);
+
+  if (!brand || !model || !Number.isFinite(year) || year < 1970 || year > 2035) {
+    res.status(400).json({ error: 'Укажите марку, модель и корректный год выпуска' });
+    return;
+  }
+  if (mileage != null && (!Number.isFinite(mileage) || mileage < 0)) {
+    res.status(400).json({ error: 'Некорректный пробег' });
+    return;
+  }
+
+  const rows = getMetricsRows();
+  const modelRows = groupByModel(rows).get(`${brand}\u0000${model}`) ?? [];
+  const brandRows = groupByBrand(rows).get(brand) ?? [];
+
+  const result = estimateValue(
+    {
+      brand,
+      model,
+      year,
+      mileage,
+      region: body.region ? String(body.region) : null,
+      price,
+      bodyType: body.bodyType ? String(body.bodyType) : null,
+      transmission: body.transmission ? String(body.transmission) : null,
+      engineVolume: body.engineVolume ? Number(body.engineVolume) : null,
+    },
+    modelRows,
+    brandRows,
+    modelRows,
+  );
+  res.json(result);
+});
+
+apiRouter.get('/market/overview', (_req, res) => {
+  res.json(getMarketOverview());
+});
+
+apiRouter.get('/market/model', (req, res) => {
+  const brand = str(req.query as Query, 'brand');
+  const model = str(req.query as Query, 'model');
+  if (!brand || !model) {
+    res.status(400).json({ error: 'Укажите марку и модель' });
+    return;
+  }
+  const stats = getModelStats(brand, model);
+  if (!stats) {
+    res.status(404).json({ error: 'По этой модели пока нет активных объявлений' });
+    return;
+  }
+  res.json(stats);
+});
+
+// ---------------------------------------------------------------------------
+// Проверка по VIN / госномеру
+// ---------------------------------------------------------------------------
+
+apiRouter.get('/check/info', (_req, res) => {
+  res.json(checkProviderInfo());
+});
+
+apiRouter.post('/check', async (req, res) => {
+  const input = String(req.body?.vin ?? req.body?.identifier ?? '');
+  try {
+    res.json(await checkByIdentifier(input));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Источники
+// ---------------------------------------------------------------------------
+
+apiRouter.get('/sources', (_req, res) => {
+  res.json({
+    items: listSourceStatuses(),
+    respectRobots: process.env.RESPECT_ROBOTS !== 'false',
+    proxy: proxyPoolStatus(),
+    vpn: vpnState(),
+  });
+});
+
+// Справочник марок: обход площадок по всему каталогу.
+apiRouter.get('/catalog', (_req, res) => {
+  const makes = loadMakeCatalog('autoru');
+  const fetchedAt = makes.length > 0 ? getDbMakeFetchedAt() : null;
+  res.json({ total: makes.length, fetchedAt, items: makes.slice(0, 1000) });
+});
+
+apiRouter.post('/catalog/refresh', async (_req, res) => {
+  try {
+    const total = await refreshMakeCatalog();
+    res.json({ total, items: loadMakeCatalog('autoru').slice(0, 1000) });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+function getDbMakeFetchedAt(): string | null {
+  try {
+    const row = getDb().prepare('SELECT MAX(fetched_at) AS at FROM make_catalog').get() as { at: string | null };
+    return row?.at ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Российские выходы из бесплатных подписок: состояние и ручное обновление.
+apiRouter.get('/vpn', (_req, res) => {
+  res.json(vpnState());
+});
+
+apiRouter.post('/vpn/refresh', async (_req, res) => {
+  try {
+    res.json(await refreshVpnNow());
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+apiRouter.post('/sources/:id/run', async (req, res) => {
+  const adapter = getAdapter(req.params.id);
+  if (!adapter) {
+    res.status(404).json({ error: 'Источник не найден' });
+    return;
+  }
+  if (isRunning(adapter.id)) {
+    res.status(409).json({ error: 'Источник уже выполняется' });
+    return;
+  }
+  const availability = getSourceAvailability(adapter.id);
+  if (!availability.ok) {
+    res.status(400).json({ error: availability.reason ?? 'Источник сейчас недоступен' });
+    return;
+  }
+  const wait = req.query.wait === 'true';
+  if (wait) {
+    try {
+      const result = await runSource(adapter.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+  runSource(adapter.id).catch((err) => console.error(err));
+  res.status(202).json({ started: true });
+});
+
+apiRouter.patch('/sources/:id', (req, res) => {
+  const adapter = getAdapter(req.params.id);
+  if (!adapter) {
+    res.status(404).json({ error: 'Источник не найден' });
+    return;
+  }
+  const patch = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  res.json(updateSourceConfig(adapter.id, patch));
+});
+
+apiRouter.post('/sources/:id/probe', async (req, res) => {
+  const adapter = getAdapter(req.params.id);
+  if (!adapter) {
+    res.status(404).json({ error: 'Источник не найден' });
+    return;
+  }
+  res.json(await probeSource(adapter.id));
+});
+
+apiRouter.get('/sources/:id/logs', (req, res) => {
+  const adapter = getAdapter(req.params.id);
+  if (!adapter) {
+    res.status(404).json({ error: 'Источник не найден' });
+    return;
+  }
+  res.json({ items: getSourceLogs(adapter.id) });
+});
+
+apiRouter.post('/import', (req, res) => {
+  const format = req.body?.format === 'csv' ? 'csv' : 'json';
+  const data = typeof req.body?.data === 'string' ? req.body.data : '';
+  if (!data.trim()) {
+    res.status(400).json({ error: 'Передайте данные в поле data' });
+    return;
+  }
+  try {
+    const parsed = parseImport(data, format);
+    const upsert = upsertListings(parsed.listings);
+    const metrics = recomputeMetrics();
+    invalidateMarketCache();
+    res.json({
+      received: parsed.listings.length + parsed.skipped,
+      created: upsert.created,
+      updated: upsert.updated,
+      skipped: parsed.skipped,
+      errors: parsed.errors,
+      metricsUpdated: metrics.updated,
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// События, статистика, демо-изображения
+// ---------------------------------------------------------------------------
+
+apiRouter.get('/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  res.write(`event: hello\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
+  addSseClient(res);
+  req.on('close', () => res.end());
+});
+
+apiRouter.get('/stats', (_req, res) => {
+  const counts = getSourceCounts();
+  let active = 0;
+  let total = 0;
+  for (const c of Object.values(counts)) {
+    active += c.active;
+    total += c.total;
+  }
+  res.json({ active, total, bySource: counts, sseClients: sseClientCount() });
+});
+
+apiRouter.get('/demo-photo/:file', (req, res) => {
+  res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.send(demoPhotoSvg(req.params.file, req.query as Record<string, unknown>));
+});
