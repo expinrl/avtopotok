@@ -30,6 +30,23 @@
 
 ## Быстрый старт
 
+### Вариант 1: скрипты (Windows / Linux / macOS)
+
+```bash
+./start.sh install        # один раз: зависимости, Chromium, Xray
+./start.sh                # запуск: http://127.0.0.1:3000, браузер откроется сам
+./start.sh dev            # режим разработки: сервер :3001 + Vite :5173
+./start.sh status         # запущен ли, сколько объявлений в базе, хвост лога
+./start.sh stop           # остановить всё дерево процессов
+```
+
+Работает в Git Bash (MINGW64) на Windows и в обычном терминале на Linux/macOS.
+Лог сервера — `.run/server.log`, pid-файл — `.run/server.pid`.
+Порт в production берётся из `PORT` в `.env` (по умолчанию 3000); можно переопределить:
+`PORT=8080 ./start.sh`.
+
+### Вариант 2: npm-команды вручную
+
 ```bash
 npm install
 npx playwright install chromium   # нужен только для Авито и Авто.ру в прямом режиме

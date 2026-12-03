@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Скачивает Xray в vendor/xray (один раз). Нужен для бесплатных российских выходов (VPN_SUBSCRIPTIONS).
 set -eu
-cd /home/user/avtopotok
+cd "$(dirname "$0")"
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64|amd64) ASSET=Xray-linux-64.zip ;;
