@@ -145,7 +145,7 @@ VPN-подписки [igareck/vpn-configs-for-russia](https://github.com/igareck
 рядом с адресами из `HTTPS_PROXY_LIST`.
 
 ```bash
-bash tmp/exp/install-xray.sh     # скачать Xray в vendor/xray (один раз)
+bash scripts/install-xray.sh     # скачать Xray в vendor/xray (один раз)
 # в .env:
 VPN_SUBSCRIPTIONS=https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-SNI-RU-all.txt,https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS_mobile.txt
 VPN_REFRESH_MINUTES=20           # как часто перепроверять
@@ -161,8 +161,8 @@ VPN_CHECK_CONCURRENCY=3          # сколько проверять однов�
 Свежие публичные прокси можно собрать и вручную:
 
 ```bash
-bash tmp/exp/find-proxies.sh        # дольше и точнее: опрашивает публичные списки
-node tmp/exp/scan-proxies.mjs tmp/exp/candidates.txt tmp/exp/working-ru.txt   # перебор большого списка
+bash scripts/find-proxies.sh        # дольше и точнее: опрашивает публичные списки
+node scripts/scan-proxies.mjs data/proxies/candidates.txt data/proxies/working-ru.txt   # перебор готового списка
 ```
 
 Скрипты скачивают публичные прокси и оставляют только те, что реально отвечают с российским IP
@@ -359,4 +359,4 @@ git push -u origin main
 ```
 
 В git не попадают: `node_modules/`, `dist/`, `data/` (база и каталоги выходов), `.env`, бинарник
-`vendor/xray/`. Xray ставится одной командой: `bash tmp/exp/install-xray.sh`.
+`vendor/xray/`. Xray ставится одной командой: `bash scripts/install-xray.sh`.

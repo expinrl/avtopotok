@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Собирает свежие публичные прокси, оставляет только российские и живые.
-# Использование: bash tmp/exp/find-proxies.sh [сколько потоков]
+# Использование: bash scripts/find-proxies.sh [сколько потоков]
 set -u
-cd /home/user/avtopotok || exit 1
+cd "$(dirname "$0")/.." || exit 1
 CONCURRENCY="${1:-150}"
-DIR=tmp/exp/lists
+DIR=data/proxies
 mkdir -p "$DIR"
 echo "[1/4] Загружаю списки…"
 curl -sS -m 40 "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=ru&protocol=http&proxy_format=ipport&format=text" -o "$DIR/ps-ru.txt"
@@ -33,22 +33,22 @@ for line in open('tmp/exp/lists/proxifly-ru.txt'):
 for line in open('tmp/exp/lists/openproxylist.txt'):
     if re.match(r'^\d+\.\d+\.\d+\.\d+:\d+$', line.strip()):
         out.add(line.strip())
-open('tmp/exp/ru-candidates.txt', 'w').write('\n'.join(sorted(out)) + '\n')
+open('data/proxies/ru-candidates.txt', 'w').write('\n'.join(sorted(out)) + '\n')
 print(f'    кандидатов: {len(out)}')
 PY
 echo "[2/4] Проверяю, какие отвечают с российским IP…"
-SCAN_CONCURRENCY="$CONCURRENCY" node tmp/exp/scan-proxies.mjs tmp/exp/ru-candidates.txt tmp/exp/ru-clean.txt >/dev/null
-grep ' RU$' tmp/exp/ru-clean.txt > tmp/exp/ru-clean-only.txt || true
+SCAN_CONCURRENCY="$CONCURRENCY" node scripts/scan-proxies.mjs data/proxies/ru-candidates.txt data/proxies/ru-clean.txt >/dev/null
+grep ' RU$' data/proxies/ru-clean.txt > data/proxies/ru-clean-only.txt || true
 echo "[3/4] Готово. Живые адреса (страна в конце строки):"
-cat tmp/exp/ru-clean-only.txt
+cat data/proxies/ru-clean-only.txt
 echo "[4/4] Проверяю, у каких из них открывается Авито (это долго, ~минуту на адрес)…"
-awk '{print $1}' tmp/exp/ru-clean-only.txt > tmp/exp/ru-clean-addresses.txt
-CHECK_CONCURRENCY="${CHECK_CONCURRENCY:-4}" npx tsx tmp/exp/proxy-browser-check.ts tmp/exp/ru-clean-addresses.txt avito | tail -n 3
+awk '{print $1}' data/proxies/ru-clean-only.txt > data/proxies/ru-clean-addresses.txt
+CHECK_CONCURRENCY="${CHECK_CONCURRENCY:-4}" npx tsx scripts/proxy-browser-check.ts data/proxies/ru-clean-addresses.txt avito | tail -n 3
 echo
 echo "Прокси, которые открывают Авито (их и вписывать в HTTPS_PROXY_LIST):"
-cat tmp/exp/browser-ok-avito.txt 2>/dev/null || echo '   (таких нет — повторите запуск позже: публичные адреса быстро выгорают)'
+cat data/proxies/browser-ok-avito.txt 2>/dev/null || echo '   (таких нет — повторите запуск позже: публичные адреса быстро выгорают)'
 echo
 echo "Все живые российские адреса:"
-cat tmp/exp/ru-clean-only.txt
+cat data/proxies/ru-clean-only.txt
 echo
 echo "Скопируйте их в HTTPS_PROXY_LIST в .env через запятую (с http://) и перезапустите сервер."

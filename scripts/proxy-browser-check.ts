@@ -1,6 +1,8 @@
 // Проверка прокси браузером: открывает список Авито (или Авто.ру) через каждый прокси и считает карточки.
-// Запуск: npx tsx tmp/exp/proxy-browser-check.ts <файл со списком> <avito|autoru> [сколько]
-import { appendFileSync, readFileSync } from 'node:fs';
+// Запуск: npx tsx scripts/proxy-browser-check.ts <файл со списком> <avito|autoru> [сколько]
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+
+mkdirSync('data/proxies', { recursive: true });
 import { chromium, type Browser } from 'playwright';
 
 const [, , listFile, site = 'avito', limitText] = process.argv;
@@ -9,7 +11,7 @@ const target =
   site === 'autoru'
     ? { url: 'https://auto.ru/rossiya/cars/kia/used/', marker: 'data-seo="listing-item"' }
     : { url: 'https://www.avito.ru/all/avtomobili/s_probegom/kia', marker: 'data-marker="item"' };
-const outFile = `tmp/exp/browser-ok-${site}.txt`;
+const outFile = `data/proxies/browser-ok-${site}.txt`;
 appendFileSync(outFile, '');
 
 const addresses = readFileSync(listFile, 'utf8')

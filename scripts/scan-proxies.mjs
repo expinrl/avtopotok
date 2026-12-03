@@ -1,11 +1,11 @@
 // Поиск живых публичных прокси с российским IP: CONNECT + HTTPS-запрос к ipinfo.io/country.
-// Запуск: node tmp/exp/scan-proxies.mjs [файл-кандидатов] [файл-результата] [сколько проверять]
+// Запуск: node scripts/scan-proxies.mjs [файл-кандидатов] [файл-результата] [сколько проверять]
 import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import tls from 'node:tls';
 
-const candidatesFile = process.argv[2] ?? 'tmp/exp/candidates.txt';
-const outFile = process.argv[3] ?? 'tmp/exp/working-ru.txt';
+const candidatesFile = process.argv[2] ?? 'data/proxies/candidates.txt';
+const outFile = process.argv[3] ?? 'data/proxies/working-ru.txt';
 const limit = Number(process.argv[4] ?? Infinity);
 const CONCURRENCY = Number(process.env.SCAN_CONCURRENCY ?? 300);
 const CONNECT_TIMEOUT = 5_000;
