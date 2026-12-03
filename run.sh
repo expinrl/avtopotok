@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# АвтоПоток в контейнере — обёртка над docker compose.
+#   ./run.sh up        собрать и запустить (лёгкий образ: Дром работает, Авито/Авто.ру — нет)
+#   ./run.sh up-full   то же с Chromium (Авито и Авто.ру), образ ~1.5 ГБ, сборка долгая
+#   ./run.sh logs      логи (Ctrl+C — выйти)
+#   ./run.sh status    состояние контейнера и статистика базы
+#   ./run.sh sh        зайти внутрь контейнера
+#   ./run.sh down      остановить и удалить контейнер (данные в томе сохраняются)
+#   ./run.sh reset     остановить и УДАЛИТЬ базу (том) — объявления будут собираться заново
+set -euo pipefail
+cd "$(dirname "$0")"
+ROOT="$(pwd)"
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) WIN=1 ;;
+  *)                    WIN=0 ;;
+esac
+
+say()  { printf '\033[1;36m%s\033[0m\n' "$*"; }
+ok()   { printf '\033[1;32m%s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33m%s\033[0m\n' "$*"; }
+die()  { printf '\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+env_get() {
+  [ -f .env ] || return 0
+  grep -E "^$1=" .env | tail -1 | cut -d= -f2- | tr -d '\r' || true
+}
+
+# --- Docker установлен и запущен? ----------------------------------------------
+command -v docker >/dev/null 2>&1 || die "Docker не найден. Установите Docker Desktop: https://www.docker.com/products/docker-desktop/
+После установки запустите Docker Desktop и откройте терминал заново."
+docker info >/dev/null 2>&1 || die "Docker установлен, но не отвечает. Запустите Docker Desktop и дождитесь, пока значок перестанет крутиться."
+COMPOSE=(docker compose)
+${COMPOSE[@]} version >/dev/null 2>&1 || {
+  command -v docker-compose >/dev/null 2>&1 && COMPOSE=(docker-compose) || die "Не найден docker compose (ни плагин, ни docker-compose)."
+}
+
+PORT="${AVTOPOTOK_PORT:-$(env_get PORT)}"; PORT="${PORT:-3000}"
+
+# .env при необходимости создаём: контейнер читает его через env_file
+if [ ! -f .env ]; then
+  cp .env.example .env
+  ok "Создан .env из .env.example (можно поправить настройки и перезапустить: ./run.sh down && ./run.sh up)."
+fi
+
+# Xray нужен для бесплатных российских выходов; бинарник в git не хранится (45 МБ).
+# ВАЖНО: в образ идёт Linux-бинарник, даже если вы на Windows — поэтому качаем его явно.
+ensure_xray() {
+  if [ -f vendor/xray/xray ]; then
+    return 0
+  fi
+  if ! grep -qE '^VPN_SUBSCRIPTIONS=..*' .env 2>/dev/null; then
+    warn "VPN_SUBSCRIPTIONS не задан — Xray не нужен, пропускаю."
+    return 0
+  fi
+  say "Скачиваю Xray для образа (Linux-бинарник, один раз, ~45 МБ)…"
+  mkdir -p vendor/xray tmp/exp/vpn
+  curl -fsSL -o tmp/exp/vpn/xray-linux.zip \
+    "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip" \
+    || { warn "Xray не скачался: бесплатные VPN-выходы работать не будут, остальное — да."; return 1; }
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q tmp/exp/vpn/xray-linux.zip -d vendor/xray xray geoip.dat geosite.dat \
+      || unzip -o -q tmp/exp/vpn/xray-linux.zip -d vendor/xray
+  elif [ "$WIN" = 1 ] && command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -Command "Expand-Archive -Force -Path 'tmp/exp/vpn/xray-linux.zip' -DestinationPath 'vendor/xray'" >/dev/null 2>&1
+  else
+    warn "Нет unzip — распакуйте tmp/exp/vpn/xray-linux.zip в vendor/xray вручную."
+    return 1
+  fi
+  chmod +x vendor/xray/xray 2>/dev/null || true
+  [ -f vendor/xray/xray ] && ok "Xray (Linux) в vendor/xray/xray" \
+    || warn "Xray не найден после распаковки — VPN-выходы в контейнере не заработают."
+}
+
+wait_ready() {
+  printf 'Жду, пока контейнер поднимется'
+  local url="http://127.0.0.1:$PORT/api/stats"
+  for _ in $(seq 1 90); do
+    if curl -fsS -m 2 "$url" >/dev/null 2>&1; then
+      printf '\n'; ok "Готово: http://127.0.0.1:$PORT"; return 0
+    fi
+    printf '.'; sleep 2
+  done
+  printf '\n'
+  warn "Пока не ответил. Смотрите логи: ./run.sh logs"
+  return 1
+}
+
+CMD="${1:-up}"
+case "$CMD" in
+  up|up-full)
+    if [ "$CMD" = "up-full" ]; then
+      say "АвтоПоток в Docker → образ с Chromium (Авито и Авто.ру)"
+      COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.browser.yml)
+      export AVTOPOTOK_DOCKERFILE=browser.Dockerfile
+      export AVTOPOTOK_TAG=browser
+    else
+      say "АвтоПоток в Docker → лёгкий образ"
+      COMPOSE_FILES=(-f docker-compose.yml)
+      export AVTOPOTOK_DOCKERFILE=Dockerfile
+      export AVTOPOTOK_TAG=slim
+    fi
+    ensure_xray
+    say "Собираю и запускаю (первая сборка 3–10 минут)…"
+    "${COMPOSE[@]}" "${COMPOSE_FILES[@]}" up -d --build
+    wait_ready || true
+    if [ "$WIN" = 1 ] && command -v powershell >/dev/null 2>&1; then
+      powershell -NoProfile -Command "Start-Process 'http://127.0.0.1:$PORT'" >/dev/null 2>&1 || true
+    fi
+    ;;
+  logs)
+    exec "${COMPOSE[@]}" -f docker-compose.yml logs -f --tail=80
+    ;;
+  status)
+    "${COMPOSE[@]}" -f docker-compose.yml ps || true
+    STATS="$(curl -fsS -m 3 "http://127.0.0.1:$PORT/api/stats" 2>/dev/null || true)"
+    if [ -n "$STATS" ]; then
+      echo "$STATS" | node -e "
+        let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);
+        console.log('Объявлений: активных '+j.active+' из '+j.total);
+        for (const [k,v] of Object.entries(j.bySource||{})) console.log('  '+k.padEnd(8)+v.active+' / '+v.total);});" 2>/dev/null || echo "$STATS"
+    else
+      warn "API на порту $PORT не отвечает. Если контейнер только что создан — подождите старта (до минуты)."
+    fi
+    ;;
+  sh)
+    exec "${COMPOSE[@]}" -f docker-compose.yml exec avtopotok sh
+    ;;
+  down)
+    for files in "-f docker-compose.yml -f docker-compose.browser.yml" "-f docker-compose.yml"; do
+      "${COMPOSE[@]}" $files down --remove-orphans >/dev/null 2>&1 || true
+    done
+    ok "Контейнер остановлен. База сохранена в томе avtopotok-data."
+    ;;
+  reset)
+    for files in "-f docker-compose.yml -f docker-compose.browser.yml" "-f docker-compose.yml"; do
+      "${COMPOSE[@]}" $files down --remove-orphans --volumes >/dev/null 2>&1 || true
+    done
+    ok "Контейнер и база удалены. Следующий запуск начнёт собирать объявления с нуля."
+    ;;
+  *)
+    die "Использование: ./run.sh [up|up-full|logs|status|sh|down|reset]"
+    ;;
+esac

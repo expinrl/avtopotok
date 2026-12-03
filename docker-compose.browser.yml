@@ -1,0 +1,8 @@
+# Надстройка для варианта с Chromium (Авито и Авто.ру).
+# Используется только через ./run.sh up-full; вручную:
+#   docker compose -f docker-compose.yml -f docker-compose.browser.yml up -d --build
+services:
+  avtopotok:
+    build:
+      dockerfile: browser.Dockerfile
+    image: avtopotok:${AVTOPOTOK_TAG:-browser}

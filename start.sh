@@ -60,23 +60,63 @@ chromium_ok() {
     catch { process.exit(1); }" >/dev/null 2>&1
 }
 
-# --- stop / status передаём соответствующему скрипту ----------------------------
+# Скачивает бинарник Xray в vendor/xray (нужен для бесплатных российских выходов).
+install_xray() {
+  if [ -x vendor/xray/xray ] || [ -f vendor/xray/xray.exe ]; then
+    ok "Xray уже на месте."
+    return 0
+  fi
+  say "Скачиваю Xray (нужен для бесплатных российских VPN-выходов)…"
+  mkdir -p vendor/xray tmp/exp/vpn
+  if [ "$WIN" = 1 ]; then
+    ASSET="Xray-windows-64.zip"
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    ASSET="Xray-macos-64.zip"
+  else
+    ASSET="Xray-linux-64.zip"
+  fi
+  curl -fsSL -o tmp/exp/vpn/xray.zip "https://github.com/XTLS/Xray-core/releases/latest/download/$ASSET" \
+    || { warn "Не удалось скачать Xray."; return 1; }
+  if [ "$WIN" = 1 ] && command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -Command "Expand-Archive -Force -Path 'tmp/exp/vpn/xray.zip' -DestinationPath 'vendor/xray'" >/dev/null 2>&1 \
+      || { warn "Не удалось распаковать Xray."; return 1; }
+  else
+    unzip -o -q tmp/exp/vpn/xray.zip -d vendor/xray xray geoip.dat geosite.dat 2>/dev/null \
+      || unzip -o -q tmp/exp/vpn/xray.zip -d vendor/xray \
+      || { warn "Не удалось распаковать Xray."; return 1; }
+  fi
+  chmod +x vendor/xray/xray 2>/dev/null || true
+  if [ -x vendor/xray/xray ] || [ -f vendor/xray/xray.exe ]; then
+    ok "Xray установлен в vendor/xray."
+  else
+    warn "Xray не найден после распаковки."
+  fi
+}
+
+# --- stop / status/... передаём соответствующему скрипту ----------------------------
 case "${1:-}" in
   stop)   exec bash "$ROOT/stop.sh" ;;
   status) exec bash "$ROOT/status.sh" ;;
 esac
 
 MODE="${1:-prod}"
-[ "$MODE" = "prod" ] || [ "$MODE" = "dev" ] || [ "$MODE" = "install" ] \
-  || die "Использование: ./start.sh [prod|dev|install|stop|status]"
+[ "$MODE" = "prod" ] || [ "$MODE" = "dev" ] || [ "$MODE" = "install" ] || [ "$MODE" = "xray" ] \
+  || die "Использование: ./start.sh [prod|dev|install|xray|stop|status]"
+
+say "АвтоПоток → $MODE"
+
+# Режим xray: только бинарник Xray, без Node и зависимостей (используется контейнерной сборкой)
+if [ "$MODE" = "xray" ]; then
+  mkdir -p "$ROOT/.run"
+  install_xray
+  exit $?
+fi
 
 # --- Проверки окружения --------------------------------------------------------
 command -v node >/dev/null 2>&1 || die "Node.js не найден. Установите Node.js 20+ (https://nodejs.org) и откройте терминал заново."
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 [ "$NODE_MAJOR" -ge 20 ] || die "Нужен Node.js 20 или новее, у вас $(node -v)."
 command -v npm >/dev/null 2>&1 || die "npm не найден рядом с Node.js."
-
-say "АвтоПоток → $MODE"
 
 # Зависимости (нужны во всех режимах)
 if [ ! -d node_modules ]; then
@@ -95,35 +135,7 @@ if [ "$MODE" = "install" ]; then
   say "Ставлю Chromium для Авито и Авто.ру (около 150 МБ, один раз)…"
   npx playwright install chromium || warn "Chromium не установился — Авито и Авто.ру работать не будут."
 
-  if [ -x vendor/xray/xray ] || [ -f vendor/xray/xray.exe ]; then
-    ok "Xray уже на месте."
-  else
-    say "Скачиваю Xray (нужен для бесплатных российских VPN-выходов)…"
-    mkdir -p vendor/xray tmp/exp/vpn
-    case "$(uname -m)" in
-      x86_64|amd64) SUF=x64 ;;
-      aarch64|arm64) SUF=arm64-v8a ;;
-      *) SUF="" ;;
-    esac
-    if [ "$WIN" = 1 ]; then
-      ASSET="Xray-windows-64.zip"; BIN="vendor/xray/xray.exe"
-    elif [ "$(uname -s)" = "Darwin" ]; then
-      ASSET="Xray-macos-64.zip"; BIN="vendor/xray/xray"
-    else
-      ASSET="Xray-linux-64.zip"; BIN="vendor/xray/xray"
-    fi
-    curl -fsSL -o tmp/exp/vpn/xray.zip "https://github.com/XTLS/Xray-core/releases/latest/download/$ASSET" || warn "Не удалось скачать Xray."
-    if [ -s tmp/exp/vpn/xray.zip ]; then
-      if [ "$WIN" = 1 ] && command -v powershell >/dev/null 2>&1; then
-        powershell -NoProfile -Command "Expand-Archive -Force -Path 'tmp/exp/vpn/xray.zip' -DestinationPath 'vendor/xray'" >/dev/null 2>&1 || warn "Не удалось распаковать Xray."
-      else
-        unzip -o -q tmp/exp/vpn/xray.zip -d vendor/xray xray geoip.dat geosite.dat 2>/dev/null \
-          || unzip -o -q tmp/exp/vpn/xray.zip -d vendor/xray || warn "Не удалось распаковать Xray."
-      fi
-      chmod +x vendor/xray/xray 2>/dev/null || true
-      [ -f "$BIN" ] && ok "Xray: $BIN" || warn "Xray не найден после распаковки."
-    fi
-  fi
+  install_xray
   ok "Установка завершена. Дальше: ./start.sh"
   exit 0
 fi

@@ -3,5 +3,11 @@ dist
 data
 tmp
 .git
+.github
 .env
 *.log
+.run
+# vendor НЕ исключаем: в образ попадает только бинарник Xray (vendor/xray/xray),
+# он нужен для бесплатных российских выходов. Сам бинарник ~45 МБ и в git не хранится —
+# его скачивает ./start.sh install (или ./run.sh, если файла нет).
+vendor/xray/*.zip

@@ -1,14 +1,37 @@
+# АвтоПоток в контейнере.
+#   ./run.sh up        — собрать и запустить легко (без Chromium: Дром работает, Авито/Авто.ру — нет)
+#   ./run.sh up-full   — то же, но с Chromium (Авито и Авто.ру), образ ~1.5 ГБ
+#   ./run.sh logs / down / status / sh
+# Вручную то же самое: docker compose up -d --build   (лёгкий вариант)
+#                      docker compose -f docker-compose.yml -f docker-compose.browser.yml up -d --build
 services:
   avtopotok:
-    build: .
+    build:
+      context: .
+      dockerfile: ${AVTOPOTOK_DOCKERFILE:-Dockerfile}
+    image: avtopotok:${AVTOPOTOK_TAG:-slim}
+    container_name: avtopotok
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${AVTOPOTOK_PORT:-3000}:3000"
     env_file:
       - path: .env
         required: false
+    environment:
+      # Порт внутри контейнера фиксирован; наружу пробрасывается AVTOPOTOK_PORT
+      PORT: "3000"
+      DB_PATH: /app/data/avtopotok.db
+      XRAY_PATH: /app/vendor/xray/xray
     volumes:
       - avtopotok-data:/app/data
+    # Chromium в контейнере стабильнее с увеличенным /dev/shm
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/stats"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
 
 volumes:
   avtopotok-data:
