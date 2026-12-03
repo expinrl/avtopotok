@@ -114,8 +114,11 @@ export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
   // собирается с авто.ру, плюс список из настроек как запасной вариант.
   const rawBrands = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
   const wholeCatalog = rawBrands.includes('all') || rawBrands.filter((b) => b && b !== 'all').length === 0;
+  // Каталог Авито закрыт антиботом, поэтому марки берём с авто.ру. Счётчиков объявлений там нет,
+  // поэтому вперёд идут марки, которых на Авито заведомо много (порядок из AVITO_BRANDS),
+  // а остальные — по алфавиту, в конце очереди.
   const catalog = wholeCatalog ? loadMakeCatalog('avito').map((m) => m.slug) : [];
-  const source = catalog.length > 0 ? [...rawBrands, ...catalog] : rawBrands;
+  const source = catalog.length > 0 ? [...rawBrands, ...AVITO_BRANDS, ...catalog] : rawBrands;
   const fallback = wholeCatalog && catalog.length === 0 ? AVITO_BRANDS : [];
   const brands = [...source, ...fallback]
     .filter((b) => b && b !== 'all')
