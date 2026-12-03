@@ -186,10 +186,12 @@ async function waitForPort(port: number, timeoutMs = 8_000): Promise<boolean> {
  * одновременных страниц с одного IP, и параллельные заходы получают ERR_PROXY_CONNECTION_FAILED.
  * Поэтому проверка ждёт, пока освободятся источники.
  */
-async function waitForIdleSources(maxWaitMs = 15 * 60_000): Promise<void> {
+async function waitForIdleSources(maxWaitMs = 10 * 60_000): Promise<void> {
   const started = Date.now();
   let waited = false;
-  while (isRunning('avito') || isRunning('autoru') || isRunning('drom')) {
+  // Дром не мешает: он работает через собственный пул и подолгу (пауза между запросами 3 минуты),
+  // а проверка выходов нужна в первую очередь Авито и Авто.ру.
+  while (isRunning('avito') || isRunning('autoru')) {
     if (Date.now() - started > maxWaitMs) return;
     if (!waited) {
       log('ждём окончания сбора объявлений, чтобы не мешать источникам');
@@ -338,8 +340,10 @@ export async function startVpnManager(onExits: (ports: number[]) => void, custom
     const ports = await refreshVpnExits();
     if (stopped) return;
     onExits(ports);
-    state.nextRunAt = Date.now() + config.vpnRefreshMinutes * 60_000;
-    timer = setTimeout(() => void cycle(), config.vpnRefreshMinutes * 60_000);
+    // Если рабочих выходов не осталось, пробуем снова скоро: подписки обновляются каждый час.
+    const delayMs = (ports.length === 0 ? 5 : config.vpnRefreshMinutes) * 60_000;
+    state.nextRunAt = Date.now() + delayMs;
+    timer = setTimeout(() => void cycle(), delayMs);
     timer.unref();
   };
   // Подписки обновляются на GitHub часто (раз в час), а выходы выгорают за десятки минут —
