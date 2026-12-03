@@ -358,5 +358,14 @@ git remote add origin git@github.com:<пользователь>/avtopotok.git
 git push -u origin main
 ```
 
-В git не попадают: `node_modules/`, `dist/`, `data/` (база и каталоги выходов), `.env`, бинарник
-`vendor/xray/`. Xray ставится одной командой: `bash scripts/install-xray.sh`.
+В git не попадают: `node_modules/`, `dist/`, `data/` (база и рабочие каталоги), `tmp/` (черновики),
+`.env`, бинарник `vendor/xray/`. Xray ставится одной командой: `bash scripts/install-xray.sh`.
+
+Если код пришёл одним файлом `avtopotok.bundle` (git-репозиторий в одном файле), распаковывать не нужно:
+
+```bash
+git clone avtopotok.bundle avtopotok            # обычный клон, с рабочей копией
+# или только выложить на GitHub, без рабочей копии:
+git clone --bare avtopotok.bundle avtopotok.git && cd avtopotok.git
+git push --mirror git@github.com:<пользователь>/avtopotok.git
+```
