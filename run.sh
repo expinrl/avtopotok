@@ -2,7 +2,7 @@
 # АвтоПоток в контейнере — обёртка над docker compose.
 #   ./run.sh up        скачать свежий код, собрать и запустить (лёгкий образ: Дром работает, Авито/Авто.ру — нет)
 #   ./run.sh up-full   то же с Chromium (Авито и Авто.ру), образ ~1.5 ГБ, сборка долгая
-#   ./run.sh logs      логи (Ctrl+C — выйти)
+#   ./run.sh logs      логи (Ctrl+C — выйти); ./run.sh logs drom — только Дром
 #   ./run.sh status    состояние контейнера и статистика базы
 #   ./run.sh sh        зайти внутрь контейнера
 #   ./run.sh down      остановить и удалить контейнер (данные в томе сохраняются)
@@ -116,6 +116,52 @@ wait_ready() {
   return 1
 }
 
+# Сборка с обратной связью: печатаем этапы и время, чтобы не казалось, что всё зависло.
+# Строки Docker'а идут потоком; шаги npm ci / playwright install chromium подсвечиваем.
+build_with_progress() {
+  STARTED="$(date +%s)"
+  LOG=".run/build.log"
+  mkdir -p .run
+  if [ "$CMD" = "up-full" ]; then
+    say "Сборка образа с Chromium: первая 5–15 минут (скачивается браузер ~150 МБ)."
+  else
+    say "Сборка образа: первая 2–5 минут."
+  fi
+  echo "  Этапы показываю ниже; полный вывод пишется в $LOG. Ctrl+C ничего не ломает."
+  echo
+  set +e
+  "${COMPOSE[@]}" "${COMPOSE_FILES[@]}" build 2>&1 | tee "$LOG" | while IFS= read -r line; do
+    case "$line" in
+      *"npm ci"*|*"npm install"*)       printf '  [зависимости] %.110s\n' "$line" ;;
+      *"playwright install"*)           printf '  [Chromium] %.110s\n' "$line" ;;
+      *"better-sqlite3"*)               printf '  [SQLite] %.110s\n' "$line" ;;
+      *"vite build"*|*"npm run build"*) printf '  [фронтенд] %.110s\n' "$line" ;;
+      *"Pulling"*|*"Downloading"*|*"Extracting"*) printf '  [слои] %.110s\n' "$line" ;;
+      *"ERROR"*|*"error"*|*"failed"*)   printf '  \033[1;31m%.160s\033[0m\n' "$line" ;;
+      "")                               : ;;
+      *)                                printf '  %.110s\n' "$line" ;;
+    esac
+  done
+  BUILD_CODE=${PIPESTATUS[0]}
+  set -e
+  ELAPSED=$(( $(date +%s) - STARTED ))
+  if [ "${BUILD_CODE:-1}" != "0" ]; then
+    warn "Сборка не удалась за ${ELAPSED} с. Полный вывод: $LOG"
+    return 1
+  fi
+  ok "Образ собран за ${ELAPSED} с. Запускаю контейнер…"
+  if ! "${COMPOSE[@]}" "${COMPOSE_FILES[@]}" up -d --remove-orphans; then
+    warn "Контейнер не поднялся. Смотрите: ./run.sh logs"
+    return 1
+  fi
+  if ! wait_ready; then
+    warn "Контейнер поднялся, но приложение не ответило за 3 минуты. Последние строки:"
+    "${COMPOSE[@]}" "${COMPOSE_FILES[@]}" logs --tail=20 avtopotok 2>/dev/null || true
+    return 1
+  fi
+  ok "Готово: http://localhost:$PORT"
+}
+
 CMD="${1:-up}"
 case "$CMD" in
   up|up-full)
@@ -133,14 +179,18 @@ case "$CMD" in
       export AVTOPOTOK_TAG=slim
     fi
     ensure_xray
-    say "Собираю и запускаю (первая сборка 3–10 минут)…"
-    "${COMPOSE[@]}" "${COMPOSE_FILES[@]}" up -d --build
-    wait_ready || true
+    build_with_progress
     if [ "$WIN" = 1 ] && command -v powershell >/dev/null 2>&1; then
       powershell -NoProfile -Command "Start-Process 'http://127.0.0.1:$PORT'" >/dev/null 2>&1 || true
     fi
     ;;
   logs)
+    # ./run.sh logs drom — только один источник, без чужого вывода
+    case "${2:-}" in
+      drom|avito|autoru|demo)
+        exec "${COMPOSE[@]}" -f docker-compose.yml logs -f --tail=200 avtopotok | grep --line-buffered -E "\[${2}\]|\[vpn\]|\[proxy\]"
+        ;;
+    esac
     exec "${COMPOSE[@]}" -f docker-compose.yml logs -f --tail=80
     ;;
   status)

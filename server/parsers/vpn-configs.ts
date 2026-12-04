@@ -283,16 +283,56 @@ export function uriToConfig(uri: string, port: number): VpnConfig | null {
 
 /** Все поддерживаемые конфиги из подписки, каждому — свой локальный порт (стабильный по строке). */
 export function parseSubscription(text: string): VpnConfig[] {
-  const out: VpnConfig[] = [];
+  return parseSubscriptionStats(text).configs;
+}
+
+export interface SubscriptionStats {
+  /** Всего непустых строк в файле подписки. */
+  lines: number;
+  /** Сколько строк похожи на конфиг (vless/vmess/trojan/ss). */
+  candidates: number;
+  /** Сколько удалось превратить в конфиг Xray. */
+  parsed: number;
+  /** Сколько отброшено и почему — по схемам и причинам. */
+  skipped: Record<string, number>;
+  /** Первые отброшенные строки (обрезанные) — чтобы было видно, что именно не разобралось. */
+  samples: string[];
+  configs: VpnConfig[];
+}
+
+/**
+ * Разбор подписки с диагностикой. Нужен, чтобы в интерфейсе было видно не только «конфигов: 6»,
+ * но и сколько строк было в файле и на чём отвалились остальные (частые причины: битая base64
+ * у vmess, неизвестная схема, нестандартный формат ss).
+ */
+export function parseSubscriptionStats(text: string): SubscriptionStats {
+  const stats: SubscriptionStats = { lines: 0, candidates: 0, parsed: 0, skipped: {}, samples: [], configs: [] };
   const seen = new Set<string>();
+  const note = (reason: string, uri: string) => {
+    stats.skipped[reason] = (stats.skipped[reason] ?? 0) + 1;
+    if (stats.samples.length < 5) stats.samples.push(`${reason}: ${uri.slice(0, 60)}…`);
+  };
   for (const line of text.split('\n')) {
     const uri = line.trim();
     if (!uri || uri.startsWith('#')) continue;
-    if (!/^(vless|vmess|trojan|ss):\/\//.test(uri)) continue;
-    if (seen.has(uri)) continue;
+    stats.lines++;
+    if (!/^(vless|vmess|trojan|ss):\/\//.test(uri)) {
+      stats.skipped['не конфиг (служебная строка)'] = (stats.skipped['не конфиг (служебная строка)'] ?? 0) + 1;
+      continue;
+    }
+    stats.candidates++;
+    if (seen.has(uri)) {
+      stats.skipped['дубликат'] = (stats.skipped['дубликат'] ?? 0) + 1;
+      continue;
+    }
     seen.add(uri);
     const config = uriToConfig(uri, stablePort(uri));
-    if (config) out.push(config);
+    if (!config) {
+      note(`не разобрался ${uri.slice(0, uri.indexOf('://'))}`, uri);
+      continue;
+    }
+    stats.parsed++;
+    stats.configs.push(config);
   }
-  return out;
+  return stats;
 }

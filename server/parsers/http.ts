@@ -172,6 +172,7 @@ async function withHostLock<T>(
   signal: AbortSignal | undefined,
   limit: RateLimitOptions,
   fn: () => Promise<T>,
+  log?: (message: string) => void,
 ): Promise<T> {
   const prev = hostLocks.get(host) ?? Promise.resolve();
   let release: () => void = () => {};
@@ -199,6 +200,12 @@ async function withHostLock<T>(
         throw new RateLimitWaitError(
           `Площадка ограничивает частоту запросов: следующий запрос возможен не раньше чем через ${minutes} мин`,
         );
+      }
+      // Пишем только то, что действительно ждём: иначе кажется, что запрос завис.
+      if (wait >= 1_000) {
+        const minutes = Math.floor(wait / 60_000);
+        const seconds = Math.round((wait % 60_000) / 1000);
+        log?.(`Жду ${minutes > 0 ? `${minutes} мин ${seconds} с` : `${seconds} с`}: площадка ограничивает частоту запросов`);
       }
       await sleep(wait, signal);
     }
@@ -264,11 +271,17 @@ export function detectBlock(status: number, text: string): string | null {
 }
 
 export interface FetchTextOptions extends RateLimitOptions {
+  /** Сколько раз уже меняли выход при 429 (внутреннее, для повтора). */
+  rotations?: number;
+  /** Адрес выхода, на котором получен 429 (внутреннее). */
+  proxyUsed?: string | null;
   delayMs?: number;
   signal?: AbortSignal;
   headers?: Record<string, string>;
   accept?: string;
   skipRobots?: boolean;
+  /** Куда писать подробности запроса (журнал источника в интерфейсе). */
+  log?: (message: string) => void;
 }
 
 export interface FetchTextResult {
@@ -331,6 +344,9 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
       if (!proxy) break;
       tried.add(proxy);
     }
+    opts.log?.(
+      `Попытка ${attempt + 1}/${MAX_BROWSER_ATTEMPTS} в браузере${proxy ? ` через прокси ${proxy.replace(/^https?:\/\//, '')}` : ' напрямую'}: ${url}`,
+    );
 
     try {
       const res = await browserFetch(url, {
@@ -350,6 +366,7 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
           : null;
       const blocked = detectBlock(res.status, res.text) ?? stub;
       if (blocked) {
+        opts.log?.(`Отказ: ${blocked} (HTTP ${res.status}, ${(res.text.length / 1024).toFixed(0)} КБ)${proxy ? ` — прокси ${proxy.replace(/^https?:\/\//, '')} исключён` : ''}`);
         if (proxy) {
           markProxyBlocked(proxy);
           reportProxy(proxy, false);
@@ -408,12 +425,21 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
  */
 export async function fetchText(url: string, opts: FetchTextOptions = {}): Promise<FetchTextResult> {
   const parsed = new URL(url);
+  // Первая строка по каждому запросу: видно, куда именно идём. Дальше будут ответ и прокси.
+  opts.log?.(`Запрос: ${url}`);
   if (!opts.skipRobots) await robots.check(url);
 
   const delay = Math.max(opts.delayMs ?? config.requestDelayMs, await robots.crawlDelay(parsed.origin));
 
   if (BROWSER_HOSTS.has(parsed.host) && (await browserAvailable())) {
-    return withHostLock(parsed.host, delay, opts.signal, opts, () => fetchViaBrowser(url, parsed.host, opts));
+    return withHostLock(
+      parsed.host,
+      delay,
+      opts.signal,
+      opts,
+      () => fetchViaBrowser(url, parsed.host, opts),
+      opts.log,
+    );
   }
 
   return withHostLock(parsed.host, delay, opts.signal, opts, async () => {
@@ -473,7 +499,7 @@ export async function fetchText(url: string, opts: FetchTextOptions = {}): Promi
     if (!res.ok) throw new HttpStatusError(`HTTP ${res.status} для ${url}`, res.status);
 
     return { text, status: res.status, url: res.url };
-  });
+  }, opts.log);
 }
 
 export function errorMessage(err: unknown): string {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSubscription, uriToConfig } from '../server/parsers/vpn-configs';
+import { parseSubscription, parseSubscriptionStats, uriToConfig } from '../server/parsers/vpn-configs';
 import { ProxyPool, parseProxyList } from '../server/parsers/net';
 
 const VLESS_REALITY =
@@ -105,5 +105,34 @@ describe('ProxyPool.setUrls', () => {
     await pool.refresh();
     expect(pool.healthy).toBe(2);
     expect(parseProxyList('127.0.0.1:20123')).toEqual(['http://127.0.0.1:20123']);
+  });
+});
+
+
+describe('parseSubscriptionStats', () => {
+  it('показывает, сколько строк в подписке и что отброшено', () => {
+    const text = [
+      '# комментарий провайдера',
+      VLESS_REALITY,
+      VLESS_REALITY,
+      'vmess://bm90LWJhc2U2NA==',
+      'https://example.org/не-конфиг',
+      '',
+    ].join('\n');
+    const stats = parseSubscriptionStats(text);
+    // 4 непустые строки: vless, vless-дубль, битый vmess, посторонняя строка
+    expect(stats.lines).toBe(4);
+    expect(stats.candidates).toBe(3);
+    expect(stats.parsed).toBe(1);
+    expect(stats.configs).toHaveLength(1);
+    expect(stats.skipped['дубликат']).toBe(1);
+    expect(stats.skipped['не разобрался vmess']).toBe(1);
+    expect(stats.skipped['не конфиг (служебная строка)']).toBe(1);
+    expect(stats.samples[0]).toMatch(/^не разобрался vmess/);
+  });
+
+  it('совместим с parseSubscription', () => {
+    const text = [VLESS_REALITY, 'vless://broken'].join('\n');
+    expect(parseSubscriptionStats(text).configs.map((c) => c.uri)).toEqual(parseSubscription(text).map((c) => c.uri));
   });
 });

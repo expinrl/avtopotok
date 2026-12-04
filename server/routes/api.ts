@@ -26,8 +26,11 @@ import {
   listSourceStatuses,
   probeSource,
   runSource,
+  stopSource,
   updateSourceConfig,
 } from '../parsers/registry';
+import { formatLogEntry } from '../parsers/logs';
+import { config } from '../config';
 import { proxyPoolStatus } from '../parsers/net';
 import { refreshVpnNow, vpnState } from '../parsers/vpn-manager';
 import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog } from '../parsers/catalog';
@@ -394,8 +397,22 @@ apiRouter.post('/sources/:id/run', async (req, res) => {
     }
     return;
   }
-  runSource(adapter.id).catch((err) => console.error(err));
+  runSource(adapter.id, {}, 'manual').catch((err) => console.error(err));
   res.status(202).json({ started: true });
+});
+
+/** Остановка сбора: кнопка «Отменить» в интерфейсе. */
+apiRouter.post('/sources/:id/stop', (req, res) => {
+  const adapter = getAdapter(req.params.id);
+  if (!adapter) {
+    res.status(404).json({ error: 'Источник не найден' });
+    return;
+  }
+  if (!stopSource(adapter.id)) {
+    res.status(409).json({ error: 'Сбор уже не выполняется' });
+    return;
+  }
+  res.json({ stopped: true });
 });
 
 apiRouter.patch('/sources/:id', (req, res) => {
@@ -423,7 +440,9 @@ apiRouter.get('/sources/:id/logs', (req, res) => {
     res.status(404).json({ error: 'Источник не найден' });
     return;
   }
-  res.json({ items: getSourceLogs(adapter.id) });
+  // Возвращаем и структурные строки, и готовый текст: интерфейсу нужно и то, и другое.
+  const entries = getSourceLogs(adapter.id);
+  res.json({ items: entries.map(formatLogEntry), entries });
 });
 
 apiRouter.post('/import', (req, res) => {

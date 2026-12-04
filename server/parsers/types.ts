@@ -111,7 +111,7 @@ export interface SourceAdapter {
   note?: string;
   /** Можно ли запустить источник и какую подсказку показать пользователю. */
   availability?(config: SourceConfig): SourceAvailability;
-  probe(config: SourceConfig): Promise<ProbeResult>;
+  probe(config: SourceConfig, log?: (message: string) => void): Promise<ProbeResult>;
   fetchListings(ctx: ParseContext): Promise<ParseOutput>;
   fetchDetails?(ctx: DetailContext): Promise<Partial<ParsedListing> | null>;
 }

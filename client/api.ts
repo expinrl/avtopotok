@@ -41,6 +41,13 @@ export interface CatalogState {
   sampleMakes: string[];
 }
 
+/** Строка журнала источника: уровень нужен для цвета в интерфейсе. */
+export interface LogEntry {
+  at: string;
+  level: 'info' | 'warn' | 'error' | 'ok';
+  message: string;
+}
+
 export interface VpnState {
   enabled: boolean;
   xray: string | null;
@@ -55,6 +62,19 @@ export interface VpnState {
   lastError: string | null;
   nextRunAt: number;
   checksTotal: number;
+  configsInSubscriptions: number;
+  maxConfigs: number;
+  subscriptionsInfo: {
+    url: string;
+    ok: boolean;
+    error: string | null;
+    bytes: number;
+    lines: number;
+    candidates: number;
+    parsed: number;
+    skipped: Record<string, number>;
+    samples: string[];
+  }[];
 }
 
 export class ApiError extends Error {
@@ -225,11 +245,15 @@ export const api = {
     return send(`/api/sources/${id}`, 'PATCH', patch);
   },
 
+  stopSource(id: string): Promise<{ stopped: boolean }> {
+    return send(`/api/sources/${id}/stop`, 'POST');
+  },
+
   probeSource(id: string): Promise<ProbeResult> {
     return send(`/api/sources/${id}/probe`, 'POST');
   },
 
-  sourceLogs(id: string): Promise<{ items: string[] }> {
+  sourceLogs(id: string): Promise<{ items: string[]; entries: LogEntry[] }> {
     return get(`/api/sources/${id}/logs`);
   },
 

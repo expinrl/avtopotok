@@ -8,7 +8,14 @@ import type {
   SourceAvailability,
   SourceConfig,
 } from './types';
-import { DetailsUnavailableError, fetchText, HttpStatusError, RobotsDisallowedError, SourceBlockedError, errorMessage } from './http';
+import {
+  DetailsUnavailableError,
+  fetchText,
+  HttpStatusError,
+  RobotsDisallowedError,
+  SourceBlockedError,
+  errorMessage,
+} from './http';
 import { hasHttpProxy } from './net';
 import { browserAvailable } from './browser';
 import { avitoMakeSlug, DEFAULT_BRANDS } from './brands';
@@ -713,15 +720,17 @@ export const avitoAdapter: SourceAdapter = {
 
   availability,
 
-  async probe(cfg): Promise<ProbeResult> {
+  async probe(cfg, log): Promise<ProbeResult> {
     try {
+      log?.('Проверяю браузер (Chromium)…');
       await requireBrowser();
+      log?.('Браузер есть. Снимаю справочник марок, если его нет…');
       // Проверка доступности идёт по адресу из каталога площадки; если каталога ещё нет,
       // собираем его здесь же (ошибки не мешают проверке — адрес возьмётся из настроек).
-      await prepareCatalogs({ config: cfg, log: () => {}, signal: AbortSignal.timeout(120_000) }).catch(() => undefined);
+      await prepareCatalogs({ config: cfg, log: (m) => log?.(m), signal: AbortSignal.timeout(120_000) }).catch(() => undefined);
       const url = buildSearchUrls(cfg, false)[0];
       if (!url) return { ok: false, status: 'error', message: 'Не удалось построить адрес списка: пустой каталог марок' };
-      const { text } = await fetchText(url, { delayMs: requestDelay(cfg) });
+      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), log });
       const items = parseAvitoSearch(text);
       if (items.length === 0) {
         return { ok: false, status: 'empty', message: 'Страница загружена, но объявления не найдены (структура могла измениться)' };
@@ -750,7 +759,7 @@ export const avitoAdapter: SourceAdapter = {
       if (ctx.signal.aborted) break;
       if (maxItems > 0 && listings.length >= maxItems) break;
       try {
-        const { text } = await fetchText(url, { signal: ctx.signal, delayMs });
+        const { text } = await fetchText(url, { signal: ctx.signal, delayMs, log: ctx.log });
         const items = parseAvitoSearch(text);
         pages++;
         for (const item of items) {
@@ -772,7 +781,7 @@ export const avitoAdapter: SourceAdapter = {
   async fetchDetails(ctx: DetailContext): Promise<Partial<ParsedListing> | null> {
     try {
       await requireBrowser();
-      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config) });
+      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), log: ctx.log });
       return parseAvitoDetail(text);
     } catch (err) {
       if (err instanceof HttpStatusError && (err.status === 404 || err.status === 410)) return null;

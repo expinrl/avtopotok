@@ -21,6 +21,7 @@ import {
 import { recomputeMetrics } from '../services/metrics';
 import { invalidateMarketCache } from '../services/market';
 import { emit } from '../services/events';
+import { clearSourceLogs, pushLog } from './logs';
 
 const ADAPTERS = new Map<SourceId, SourceAdapter>([
   ['drom', dromAdapter],
@@ -30,9 +31,7 @@ const ADAPTERS = new Map<SourceId, SourceAdapter>([
 ]);
 
 const running = new Map<string, AbortController>();
-const logs = new Map<string, string[]>();
 const skipReasons = new Map<string, string>();
-const MAX_LOGS = 200;
 
 export interface RunResult {
   source: SourceId;
@@ -56,18 +55,7 @@ function hostOf(adapter: SourceAdapter): string | null {
   }
 }
 
-function pushLog(source: string, message: string): void {
-  const line = `[${new Date().toISOString().slice(11, 19)}] ${message}`;
-  const list = logs.get(source) ?? [];
-  list.push(line);
-  if (list.length > MAX_LOGS) list.splice(0, list.length - MAX_LOGS);
-  logs.set(source, list);
-  console.log(`[${source}] ${message}`);
-}
-
-export function getSourceLogs(source: string): string[] {
-  return logs.get(source) ?? [];
-}
+export { getSourceLogs, clearSourceLogs } from './logs';
 
 export function getAdapter(id: string): SourceAdapter | undefined {
   return ADAPTERS.get(id as SourceId);
@@ -195,17 +183,78 @@ export function listSourceStatuses(): SourceStatus[] {
   });
 }
 
+/** Человеческое имя настройки для журнала. */
+const CONFIG_TITLES: Record<string, string> = {
+  enabled: 'включён',
+  intervalMinutes: 'интервал, мин',
+  pages: 'страниц за запуск',
+  maxItemsPerRun: 'объявлений за запуск',
+  maxDetailsPerRun: 'деталей за запуск',
+  maxBrandsPerRun: 'марок за запуск',
+  requestDelayMs: 'пауза между запросами, мс',
+  fetchDetails: 'загрузка страниц объявлений',
+  modelsPerRun: 'моделей за запуск',
+  modelPages: 'страниц модели',
+  brands: 'список марок',
+  cities: 'список городов',
+};
+
+/** Короткое значение для журнала: массивы — количество, длина строки ограничена. */
+function shortValue(value: unknown): string {
+  if (Array.isArray(value)) return value.length === 0 ? 'пусто' : `${value.length} шт.`;
+  if (typeof value === 'boolean') return value ? 'да' : 'нет';
+  if (value && typeof value === 'object') return 'настройки';
+  return String(value).slice(0, 60);
+}
+
 export function updateSourceConfig(id: SourceId, patch: Record<string, unknown>): SourceStatus {
   const adapter = ADAPTERS.get(id);
   if (!adapter) throw new Error(`Неизвестный источник: ${id}`);
-  const next = sanitizeConfig(adapter, getSourceConfig(id), patch);
+  const current = getSourceConfig(id);
+  const next = sanitizeConfig(adapter, current, patch);
   saveSourceState(id, next);
-  pushLog(id, `Конфигурация обновлена: ${JSON.stringify(next)}`);
+  // В журнал — только реально изменённые настройки: было → стало. Раньше сюда писался весь JSON,
+  // из-за чего строка на 1,5 КБ прятала остальные события.
+  const changes = Object.keys(patch)
+    .filter((key) => JSON.stringify(current[key]) !== JSON.stringify(next[key]))
+    .map((key) => `${CONFIG_TITLES[key] ?? key}: ${shortValue(current[key])} → ${shortValue(next[key])}`);
+  if (changes.length > 0) {
+    pushLog(id, `Изменены настройки — ${changes.join(', ')}`);
+  } else {
+    pushLog(id, 'Настройки сохранены без изменений');
+  }
   return listSourceStatuses().find((s) => s.id === id)!;
 }
 
 export function isRunning(id: string): boolean {
   return running.has(id);
+}
+
+/** Кто инициировал запуск: от этого зависит формулировка в журнале. */
+export type RunReason = 'manual' | 'schedule' | 'cli';
+
+/**
+ * Останавливает сбор. Прерывание видно в журнале: активный запуск получает AbortError,
+ * и раньше это выглядело как обрыв без объяснения.
+ */
+export function stopSource(id: string): boolean {
+  const controller = running.get(id);
+  if (!controller) return false;
+  const adapter = ADAPTERS.get(id as SourceId);
+  pushLog(id, `Остановка сбора по запросу${adapter ? ` («${adapter.name}»)` : ''}`, 'warn');
+  controller.abort(new Error('Сбор остановлен пользователем'));
+  return true;
+}
+
+/** Останавливает все активные сборы (остановка сервера). */
+export function stopAllSources(reason = 'остановка сервера'): number {
+  let count = 0;
+  for (const [id, controller] of running) {
+    pushLog(id, `Остановка сбора: ${reason}`, 'warn');
+    controller.abort(new Error(`Сбор остановлен: ${reason}`));
+    count++;
+  }
+  return count;
 }
 
 /** Можно ли сейчас запустить источник (например, доступен ли прокси и браузер). */
@@ -216,7 +265,11 @@ export function getSourceAvailability(id: SourceId): SourceAvailability {
 }
 
 /** Запускает сбор объявлений из источника. */
-export async function runSource(id: SourceId, overrides: Partial<SourceConfig> = {}): Promise<RunResult> {
+export async function runSource(
+  id: SourceId,
+  overrides: Partial<SourceConfig> = {},
+  reason: RunReason = 'manual',
+): Promise<RunResult> {
   const adapter = ADAPTERS.get(id);
   if (!adapter) throw new Error(`Неизвестный источник: ${id}`);
   if (running.has(id)) throw new Error(`Источник «${adapter.name}» уже выполняется`);
@@ -257,7 +310,14 @@ export async function runSource(id: SourceId, overrides: Partial<SourceConfig> =
   const previousFailures = getSourceState(id)?.consecutive_failures ?? 0;
 
   saveState({ last_status: 'running', last_error: null });
-  pushLog(id, 'Запуск сбора объявлений');
+  const brandCount = Array.isArray(cfg.brands) ? cfg.brands.length : 0;
+  const reasonText = reason === 'schedule' ? 'по расписанию' : reason === 'cli' ? 'из консоли' : 'вручную';
+  pushLog(
+    id,
+    `Запуск сбора (${reasonText}): марок ${brandCount}, страниц ${Number(cfg.pages ?? 1)} за марку, ` +
+      `объявлений за запуск ${Number(cfg.maxItemsPerRun ?? 0) || 'без лимита'}, ` +
+      `задержка ${Math.round(Number(cfg.requestDelayMs ?? 0) / 1000)} с`,
+  );
   emit('source:started', { source: id });
 
   try {
@@ -268,6 +328,9 @@ export async function runSource(id: SourceId, overrides: Partial<SourceConfig> =
     });
     pages = output.pages;
     errors.push(...output.errors);
+    // Адаптер ловит прерывание сам и возвращает то, что успел. Если сбор отменили,
+    // не показываем это как успешный результат.
+    const abortedByUser = controller.signal.aborted;
     let blockedMessage: string | null = output.blocked ?? null;
     if (blockedMessage) pushLog(id, `Заблокировано: ${blockedMessage}`);
 
@@ -280,12 +343,29 @@ export async function runSource(id: SourceId, overrides: Partial<SourceConfig> =
     for (const newId of upsert.newIds) emit('listing:new', { id: newId, source: id });
     for (const changedId of upsert.priceChangedIds) emit('listing:updated', { id: changedId, source: id });
 
-    pushLog(
-      id,
-      `Получено ${stats.fetched}, новых ${stats.created}, обновлено ${stats.updated}, изменений цен ${stats.priceChanges}`,
-    );
+    if (abortedByUser) {
+      pushLog(
+        id,
+        `Сбор остановлен: успели получить ${stats.fetched}, сохранить ${stats.created} объявлений`,
+        'warn',
+      );
+    } else {
+      pushLog(
+        id,
+        `Получено ${stats.fetched}, новых ${stats.created}, обновлено ${stats.updated}, изменений цен ${stats.priceChanges}`,
+        'ok',
+      );
+      for (const pageError of output.errors.slice(0, 10)) pushLog(id, pageError, 'warn');
+    }
 
-    if (!blockedMessage && !output.skipDetails && cfg.fetchDetails && adapter.fetchDetails && cfg.maxDetailsPerRun > 0) {
+    if (
+      !abortedByUser &&
+      !blockedMessage &&
+      !output.skipDetails &&
+      cfg.fetchDetails &&
+      adapter.fetchDetails &&
+      cfg.maxDetailsPerRun > 0
+    ) {
       const pending = getListingsNeedingDetails(id, cfg.maxDetailsPerRun);
       pushLog(id, `Загрузка деталей: ${pending.length} объявлений`);
       let rateLimited = 0;
@@ -344,12 +424,14 @@ export async function runSource(id: SourceId, overrides: Partial<SourceConfig> =
 
     const durationMs = Date.now() - startedAt;
     const lastStats = { ...stats, detailsFetched, pages, durationMs };
-    const status: RunResult['status'] = blockedMessage ? 'blocked' : 'ok';
-    const errorText = blockedMessage
-      ? blockedMessage
-      : errors.length > 0
-        ? errors.slice(0, 8).join('; ')
-        : null;
+    const status: RunResult['status'] = abortedByUser ? 'error' : blockedMessage ? 'blocked' : 'ok';
+    const errorText = abortedByUser
+      ? 'Сбор остановлен пользователем'
+      : blockedMessage
+        ? blockedMessage
+        : errors.length > 0
+          ? errors.slice(0, 8).join('; ')
+          : null;
 
     finishRun(runId, status, stats, errorText);
     saveState({
@@ -373,8 +455,24 @@ export async function runSource(id: SourceId, overrides: Partial<SourceConfig> =
     };
   } catch (err) {
     const blocked = err instanceof SourceBlockedError;
-    const message = errorMessage(err);
+    const aborted = controller.signal.aborted && !(err instanceof SourceBlockedError);
+    const message = aborted ? 'Сбор остановлен' : errorMessage(err);
     const durationMs = Date.now() - startedAt;
+
+    if (aborted) {
+      // Отмена — не ошибка площадки: сохраняем то, что успели, и пишем понятную строку.
+      finishRun(runId, 'error', stats, message);
+      saveState({
+        last_run_at: new Date().toISOString(),
+        last_status: 'error',
+        last_error: message,
+        last_stats: JSON.stringify({ ...stats, detailsFetched, pages, durationMs }),
+        consecutive_failures: previousFailures,
+      });
+      pushLog(id, `Сбор остановлен через ${(durationMs / 1000).toFixed(1)} с; получено ${stats.fetched}, сохранено ${stats.created}`, 'warn');
+      emit('source:finished', { source: id, status: 'error' });
+      return { source: id, status: 'error', ...stats, detailsFetched, removed, pages, errors: [message], durationMs };
+    }
 
     finishRun(runId, blocked ? 'blocked' : 'error', stats, message);
     saveState({
@@ -396,9 +494,18 @@ export async function runSource(id: SourceId, overrides: Partial<SourceConfig> =
 export async function probeSource(id: SourceId): Promise<ProbeResult> {
   const adapter = ADAPTERS.get(id);
   if (!adapter) throw new Error(`Неизвестный источник: ${id}`);
-  const result = await adapter.probe(getSourceConfig(id));
-  pushLog(id, `Проверка доступности: ${result.status} — ${result.message}`);
-  return result;
+  const startedAt = Date.now();
+  clearSourceLogs(id);
+  pushLog(id, `Проверка доступности «${adapter.name}» — пошагово`);
+  try {
+    const result = await adapter.probe(getSourceConfig(id), (message) => pushLog(id, message));
+    const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+    pushLog(id, `Итог: ${result.status} — ${result.message} (${seconds} с)`, result.ok ? 'ok' : 'warn');
+    return result;
+  } catch (err) {
+    pushLog(id, `Проверка не удалась: ${errorMessage(err)} (${((Date.now() - startedAt) / 1000).toFixed(1)} с)`, 'error');
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -449,7 +556,9 @@ function tick(): void {
     const intervalMs = Number(cfg.intervalMinutes) * 60_000 * Math.pow(2, backoff);
     if (Date.now() - last < intervalMs) continue;
 
-    runSource(adapter.id).catch((err) => console.error(`[${adapter.id}] Неожиданная ошибка:`, err));
+    runSource(adapter.id, {}, 'schedule').catch((err) =>
+      console.error(`[${adapter.id}] Неожиданная ошибка:`, err),
+    );
   }
 }
 
@@ -462,5 +571,5 @@ export function startScheduler(): void {
 export function stopScheduler(): void {
   if (timer) clearInterval(timer);
   timer = null;
-  for (const controller of running.values()) controller.abort();
+  stopAllSources('сервер останавливается');
 }

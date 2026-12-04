@@ -1,9 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Database, ExternalLink, Play, Radio, RefreshCw, Settings2, Shield, Upload } from 'lucide-react';
+import {
+  Copy,
+  Database,
+  ExternalLink,
+  Play,
+  Radio,
+  RefreshCw,
+  Settings2,
+  Shield,
+  Square,
+  Terminal,
+  Upload,
+} from 'lucide-react';
 import type { SourceStatus } from '../../shared/types';
-import { api, type CatalogState, type ProbeResult, type VpnState } from '../api';
+import { api, type CatalogState, type LogEntry, type ProbeResult, type VpnState } from '../api';
 import { formatDateTime, relativeTime } from '../lib/format';
 import { LoadingBlock } from '../components/ui';
 
@@ -93,6 +105,8 @@ export function Sources() {
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [runMessage, setRunMessage] = useState<string | null>(null);
+  /** У какого источника раскрыт журнал. */
+  const [journal, setJournal] = useState<string | null>(null);
 
   const sources = useQuery({ queryKey: ['sources'], queryFn: ({ signal }) => api.sources(signal), refetchInterval: 10_000 });
 
@@ -116,6 +130,17 @@ export function Sources() {
   const probe = useMutation({
     mutationFn: (id: string) => api.probeSource(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
+  });
+
+  // Отмена сбора: не нужно ждать, пока пройдут все марки и паузы.
+  const stop = useMutation({
+    mutationFn: (id: string) => api.stopSource(id),
+    onSuccess: (_data, id) => {
+      const name = sources.data?.items.find((s) => s.id === id)?.name ?? id;
+      setRunMessage(`Сбор для «${name}» остановлен`);
+      window.setTimeout(() => setRunMessage(null), 4000);
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+    },
   });
 
   const patch = useMutation({
@@ -178,10 +203,14 @@ export function Sources() {
             expanded={expanded === source.id}
             onToggle={() => setExpanded((prev) => (prev === source.id ? null : source.id))}
             onRun={() => run.mutate(source.id)}
+            onStop={() => stop.mutate(source.id)}
+            stopping={stop.isPending && stop.variables === source.id}
             onProbe={() => probe.mutate(source.id)}
             onPatch={(body) => patch.mutate({ id: source.id, patch: body })}
             busy={run.isPending || probe.isPending}
             probeResult={probe.isSuccess && probe.variables === source.id ? probe.data : null}
+            journalOpen={journal === source.id}
+            onToggleJournal={() => setJournal((prev) => (prev === source.id ? null : source.id))}
           />
         ))}
       </div>
@@ -290,8 +319,43 @@ function VpnPanel({ state }: { state: VpnState }) {
       </div>
       <p className="mt-1 text-slate-600">
         Подписки <code>igareck/vpn-configs-for-russia</code> → Xray → локальные HTTP-прокси: {summary}.
-        Всего конфигов в подписках: {state.configs}.
+        {' '}Конфигов в подписках: <strong>{state.configsInSubscriptions}</strong>, за цикл проверяем{' '}
+        <strong>{Math.min(state.maxConfigs, state.configsInSubscriptions)}</strong> (лимит <code>VPN_MAX_CONFIGS</code>).
       </p>
+      {state.subscriptionsInfo.length > 0 && (
+        <details className="mt-2 text-xs text-slate-600">
+          <summary className="cursor-pointer">Что в подписках и что отброшено</summary>
+          <ul className="mt-1 space-y-1">
+            {state.subscriptionsInfo.map((info) => (
+              <li key={info.url} className="rounded-lg bg-slate-50 px-2 py-1.5">
+                <div className="font-medium text-slate-700">
+                  {info.url.split('/').pop()}
+                  {info.ok ? '' : ` — ошибка: ${info.error}`}
+                </div>
+                {info.ok && (
+                  <>
+                    <div>
+                      строк: {info.lines} · похожи на конфиг: {info.candidates} · разобрано: {info.parsed}
+                      {info.bytes > 0 && ` · ${Math.round(info.bytes / 1024)} КБ`}
+                    </div>
+                    {Object.keys(info.skipped).length > 0 && (
+                      <div className="text-amber-700">
+                        отброшено:{' '}
+                        {Object.entries(info.skipped)
+                          .map(([reason, count]) => `${reason} — ${count}`)
+                          .join('; ')}
+                      </div>
+                    )}
+                    {info.samples.length > 0 && (
+                      <div className="text-slate-500">пример: {info.samples[0]}</div>
+                    )}
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {state.lastError && <p className="mt-1 text-rose-600">Ошибка: {state.lastError}</p>}
       <p className="mt-1 text-xs text-slate-500">
         Последняя проверка: {state.lastRunAt ? formatDateTime(new Date(state.lastRunAt).toISOString()) : 'ещё не было'}
@@ -334,6 +398,10 @@ function SourceCard({
   onPatch,
   busy,
   probeResult,
+  journalOpen,
+  onToggleJournal,
+  onStop,
+  stopping,
 }: {
   source: SourceStatus;
   expanded: boolean;
@@ -343,6 +411,10 @@ function SourceCard({
   onPatch: (patch: Record<string, unknown>) => void;
   busy: boolean;
   probeResult: ProbeResult | null;
+  journalOpen: boolean;
+  onToggleJournal: () => void;
+  onStop: () => void;
+  stopping: boolean;
 }) {
   const statusKey = source.running ? 'running' : source.lastStatus ?? 'idle';
   const status = STATUS_LABEL[statusKey] ?? STATUS_LABEL.idle;
@@ -382,18 +454,34 @@ function SourceCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onRun}
-            disabled={busy || !source.enabled || source.running || !source.available}
-            className="btn-primary"
-          >
-            <Play className="h-4 w-4" />
-            {source.running ? 'Идёт сбор…' : 'Запустить'}
-          </button>
+          {source.running ? (
+            <button type="button" onClick={onStop} disabled={stopping} className="btn-secondary text-rose-700">
+              <Square className="h-4 w-4" />
+              {stopping ? 'Останавливаю…' : 'Отменить сбор'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onRun}
+              disabled={busy || !source.enabled || !source.available}
+              className="btn-primary"
+            >
+              <Play className="h-4 w-4" />
+              Запустить
+            </button>
+          )}
           <button type="button" onClick={onProbe} disabled={busy} className="btn-secondary">
             <Radio className="h-4 w-4" />
             Проверить доступ
+          </button>
+          <button
+            type="button"
+            onClick={onToggleJournal}
+            className={journalOpen ? 'btn-primary' : 'btn-secondary'}
+            title="Подробный журнал: что запрошено, что ответила площадка"
+          >
+            <Terminal className="h-4 w-4" />
+            Журнал
           </button>
           <button type="button" onClick={onToggle} className="btn-ghost" aria-label="Настройки">
             <Settings2 className="h-4 w-4" />
@@ -401,16 +489,18 @@ function SourceCard({
         </div>
       </div>
 
-      {source.note && <p className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-600">{source.note}</p>}
-
+      {/*
+        Статические объяснялки (note/hint) убраны: они дублировали друг друга и устаревали.
+        Вместо них — итог последнего действия и журнал: что запросили, что ответила площадка.
+      */}
       {source.unavailableReason && (
-        <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">{source.unavailableReason}</p>
+        <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Источник сейчас недоступен: {source.unavailableReason}
+        </p>
       )}
 
-      {source.hint && <p className="mt-2 rounded-xl bg-indigo-50/60 px-3 py-2 text-sm text-slate-600">{source.hint}</p>}
-
       {source.lastError && (
-        <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{source.lastError}</p>
+        <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">Ошибка: {source.lastError}</p>
       )}
 
       {source.consecutiveFailures > 0 && (
@@ -452,6 +542,8 @@ function SourceCard({
           .
         </p>
       )}
+
+      {journalOpen && <SourceJournal sourceId={source.id} running={source.running} />}
 
       {expanded && (
         <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
@@ -507,6 +599,109 @@ function SourceCard({
           {source.lastRunAt && <p className="text-xs text-slate-400">Последний запуск: {formatDateTime(source.lastRunAt)}</p>}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Журнал источника: каждая строка — что именно происходило (адрес, ответ площадки, отказ прокси).
+ * Обновляется сам: строки приходят по SSE при сборе и проверке доступности, плюс опрос раз в 5 с,
+ * пока идёт запуск. Кнопка «копировать» отдаёт всё в буфер — удобно приложить к вопросу.
+ */
+function SourceJournal({ sourceId, running }: { sourceId: string; running: boolean }) {
+  const [entries, setEntries] = useState<LogEntry[]>([]);
+  const [copied, setCopied] = useState(false);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [follow, setFollow] = useState(true);
+
+  const logs = useQuery({
+    queryKey: ['source-logs', sourceId],
+    queryFn: () => api.sourceLogs(sourceId),
+    refetchInterval: running ? 3000 : 10_000,
+  });
+
+  useEffect(() => {
+    if (logs.data?.entries) setEntries(logs.data.entries);
+  }, [logs.data]);
+
+  // Новые строки приходят сразу по SSE — не ждём опроса.
+  useEffect(() => {
+    const source = new EventSource('/api/events');
+    const onLog = (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(event.data) as LogEntry & { source: string };
+        if (data.source !== sourceId) return;
+        setEntries((prev) => [...prev.slice(-999), { at: data.at, level: data.level, message: data.message }]);
+      } catch {
+        // строка не по нашему формату — пропускаем
+      }
+    };
+    source.addEventListener('source:log', onLog);
+    return () => source.close();
+  }, [sourceId]);
+
+  useEffect(() => {
+    if (follow) bottomRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [entries, follow]);
+
+  const copy = () => {
+    const text = entries.map((e) => `[${e.at.slice(11, 19)}] ${e.message}`).join('\n');
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => undefined,
+    );
+  };
+
+  const color = (level: LogEntry['level']) =>
+    level === 'error'
+      ? 'text-rose-600'
+      : level === 'warn'
+        ? 'text-amber-700'
+        : level === 'ok'
+          ? 'text-emerald-700'
+          : 'text-slate-600';
+
+  return (
+    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-900/[0.03]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+        <span className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+          <Terminal className="h-3.5 w-3.5" />
+          Журнал: что происходило ({entries.length} строк)
+        </span>
+        <div className="flex items-center gap-2">
+          <label className="flex items-center gap-1 text-xs text-slate-500">
+            <input
+              type="checkbox"
+              checked={follow}
+              onChange={(e) => setFollow(e.target.checked)}
+              className="h-3 w-3 rounded border-slate-300 text-indigo-600"
+            />
+            прокручивать
+          </label>
+          <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={copy} disabled={entries.length === 0}>
+            <Copy className="h-3.5 w-3.5" />
+            {copied ? 'скопировано' : 'копировать'}
+          </button>
+        </div>
+      </div>
+      <div className="max-h-72 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed">
+        {entries.length === 0 && (
+          <p className="py-2 text-slate-500">
+            Пока пусто. Нажмите «Проверить доступ» или «Запустить» — здесь появятся адреса, ответы площадки и отказы
+            прокси.
+          </p>
+        )}
+        {entries.map((entry, index) => (
+          <div key={`${entry.at}-${index}`} className="flex gap-2">
+            <span className="shrink-0 text-slate-400">{entry.at.slice(11, 19)}</span>
+            <span className={`break-words ${color(entry.level)}`}>{entry.message}</span>
+          </div>
+        ))}
+        <div ref={bottomRef} />
+      </div>
     </div>
   );
 }

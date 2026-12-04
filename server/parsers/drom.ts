@@ -623,11 +623,11 @@ export const dromAdapter: SourceAdapter = {
     pages: 10,
   },
 
-  async probe(cfg): Promise<ProbeResult> {
+  async probe(cfg, log): Promise<ProbeResult> {
     const urls = buildSearchUrls({ ...cfg, pages: 1 });
     const url = urls[0] ?? `${BASE}/toyota/`;
     try {
-      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), ...rateLimit(cfg) });
+      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), ...rateLimit(cfg), log });
       const items = parseDromSearch(text);
       if (items.length === 0) {
         return { ok: false, status: 'empty', message: 'Страница загружена, но объявления не найдены (структура могла измениться)' };
@@ -656,7 +656,7 @@ export const dromAdapter: SourceAdapter = {
         const url = group[i];
         if (ctx.signal.aborted) break outer;
         try {
-          const { text } = await fetchText(url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), ...limit });
+          const { text } = await fetchText(url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), ...limit, log: ctx.log });
           const items = parseDromSearch(text);
           pages++;
           let added = 0;
@@ -697,7 +697,7 @@ export const dromAdapter: SourceAdapter = {
 
   async fetchDetails(ctx: DetailContext): Promise<Partial<ParsedListing> | null> {
     try {
-      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), ...rateLimit(ctx.config) });
+      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), ...rateLimit(ctx.config), log: ctx.log });
       return parseDromDetail(text);
     } catch (err) {
       if (err instanceof HttpStatusError && err.status === 404) return null;

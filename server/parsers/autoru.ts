@@ -8,7 +8,14 @@ import type {
   SourceAvailability,
   SourceConfig,
 } from './types';
-import { DetailsUnavailableError, fetchText, RobotsDisallowedError, SourceBlockedError, errorMessage } from './http';
+import {
+  DetailsUnavailableError,
+  fetchText,
+  RateLimitWaitError,
+  RobotsDisallowedError,
+  SourceBlockedError,
+  errorMessage,
+} from './http';
 import { parseAutoRuDetail } from './autoru-detail';
 import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { browserAvailable } from './browser';
@@ -537,12 +544,14 @@ export const autoruAdapter: SourceAdapter = {
 
   availability,
 
-  async probe(cfg): Promise<ProbeResult> {
+  async probe(cfg, log): Promise<ProbeResult> {
     const url = buildSearchUrls(cfg, false)[0];
     if (!url) return { ok: false, status: 'error', message: 'Не заданы марки или города' };
     try {
+      log?.('Проверяю браузер (Chromium)…');
       await requireBrowser();
-      const { text } = await fetchText(url, { delayMs: requestDelay(cfg) });
+      log?.('Браузер есть. Открываю список объявлений (Авто.ру может показать SmartCaptcha — ждём до 45 с)…');
+      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), log });
       const items = parseAutoRuSearch(text);
       if (items.length === 0) {
         return { ok: false, status: 'empty', message: 'Страница загружена, но объявления не найдены (структура могла измениться)' };
@@ -572,7 +581,7 @@ export const autoruAdapter: SourceAdapter = {
       if (ctx.signal.aborted) break;
       if (maxItems > 0 && listings.length >= maxItems) break;
       try {
-        const { text } = await fetchText(url, { signal: ctx.signal, delayMs });
+        const { text } = await fetchText(url, { signal: ctx.signal, delayMs, log: ctx.log });
         const items = parseAutoRuSearch(text);
         pages++;
         for (const item of items) {
@@ -582,6 +591,12 @@ export const autoruAdapter: SourceAdapter = {
         }
         ctx.log(`${url}: ${items.length} объявлений`);
       } catch (err) {
+        // Пауза после 429: адрес отложен, идём к следующему — обход не встаёт на минуты.
+        if (err instanceof RateLimitWaitError) {
+          ctx.log(`${url}: ${err.message}`);
+          errors.push(`${url}: ${err.message}`);
+          continue;
+        }
         if (err instanceof SourceBlockedError) throw err;
         errors.push(`${url}: ${errorMessage(err)}`);
       }
@@ -593,7 +608,7 @@ export const autoruAdapter: SourceAdapter = {
   async fetchDetails(ctx: DetailContext): Promise<Partial<ParsedListing> | null> {
     try {
       // Страницы объявлений открываются тем же браузером, что и список (капча уже пройдена).
-      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config) });
+      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), log: ctx.log });
       return parseAutoRuDetail(text) as Partial<ParsedListing> | null;
     } catch (err) {
       if (err instanceof SourceBlockedError) {
