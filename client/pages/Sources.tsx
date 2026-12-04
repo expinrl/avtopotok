@@ -101,12 +101,28 @@ function NumberSetting({
   );
 }
 
+/**
+ * Переключает панель одной карточки, не трогая остальные: ключ — id площадки.
+ * Одна общая переменная здесь была ошибкой: журнал открывался только у одной площадки,
+ * и нажатие «Журнал» у Дрома закрывало его у Авито.
+ */
+export function togglePanel(
+  setter: React.Dispatch<React.SetStateAction<Record<string, boolean>>>,
+  id: string,
+): void {
+  setter((prev) => ({ ...prev, [id]: !prev[id] }));
+}
+
 export function Sources() {
   const queryClient = useQueryClient();
-  const [expanded, setExpanded] = useState<string | null>(null);
+  /**
+   * Раскрытые панели — отдельно по каждой карточке: журнал и настройки у разных площадок
+   * живут своей жизнью. Раньше это был один общий `string | null`, и открытие журнала
+   * у Дрома закрывало его у Авито (нажатие в одной карточке меняло другую).
+   */
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [journal, setJournal] = useState<Record<string, boolean>>({});
   const [runMessage, setRunMessage] = useState<string | null>(null);
-  /** У какого источника раскрыт журнал. */
-  const [journal, setJournal] = useState<string | null>(null);
 
   const sources = useQuery({ queryKey: ['sources'], queryFn: ({ signal }) => api.sources(signal), refetchInterval: 10_000 });
 
@@ -122,7 +138,7 @@ export function Sources() {
     onSuccess: (_data, id) => {
       const name = sources.data?.items.find((s) => s.id === id)?.name ?? id;
       setRunMessage(`Сбор для «${name}» запущен`);
-      window.setTimeout(() => setRunMessage(null), 4000);
+      window.setTimeout(() => setRunMessage((current) => (current === `Сбор для «${name}» запущен` ? null : current)), 4000);
       queryClient.invalidateQueries({ queryKey: ['sources'] });
     },
   });
@@ -138,7 +154,7 @@ export function Sources() {
     onSuccess: (_data, id) => {
       const name = sources.data?.items.find((s) => s.id === id)?.name ?? id;
       setRunMessage(`Сбор для «${name}» остановлен`);
-      window.setTimeout(() => setRunMessage(null), 4000);
+      window.setTimeout(() => setRunMessage((current) => (current === `Сбор для «${name}» остановлен` ? null : current)), 4000);
       queryClient.invalidateQueries({ queryKey: ['sources'] });
     },
   });
@@ -217,17 +233,22 @@ export function Sources() {
           <SourceCard
             key={source.id}
             source={source}
-            expanded={expanded === source.id}
-            onToggle={() => setExpanded((prev) => (prev === source.id ? null : source.id))}
+            expanded={expanded[source.id] === true}
+            onToggle={() => togglePanel(setExpanded, source.id)}
             onRun={() => run.mutate(source.id)}
             onStop={() => stop.mutate(source.id)}
             stopping={stop.isPending && stop.variables === source.id}
+            // Занятость и результат проверки — только своей карточки: нажатие «Проверить доступ»
+            // у Дрома не должно блокировать кнопки Авито.
+            saving={patch.isPending && patch.variables?.id === source.id}
+            runningBusy={run.isPending && run.variables === source.id}
+            probing={probe.isPending && probe.variables === source.id}
+            probingAvailable={source.available}
             onProbe={() => probe.mutate(source.id)}
             onPatch={(body) => patch.mutate({ id: source.id, patch: body })}
-            busy={run.isPending || probe.isPending}
             probeResult={probe.isSuccess && probe.variables === source.id ? probe.data : null}
-            journalOpen={journal === source.id}
-            onToggleJournal={() => setJournal((prev) => (prev === source.id ? null : source.id))}
+            journalOpen={journal[source.id] === true}
+            onToggleJournal={() => togglePanel(setJournal, source.id)}
           />
         ))}
       </div>
@@ -416,12 +437,15 @@ function SourceCard({
   onRun,
   onProbe,
   onPatch,
-  busy,
   probeResult,
   journalOpen,
   onToggleJournal,
   onStop,
   stopping,
+  saving,
+  runningBusy,
+  probing,
+  probingAvailable,
 }: {
   source: SourceStatus;
   expanded: boolean;
@@ -429,12 +453,18 @@ function SourceCard({
   onRun: () => void;
   onProbe: () => void;
   onPatch: (patch: Record<string, unknown>) => void;
-  busy: boolean;
   probeResult: ProbeResult | null;
   journalOpen: boolean;
   onToggleJournal: () => void;
   onStop: () => void;
   stopping: boolean;
+  /** Сохраняются настройки именно этой карточки. */
+  saving: boolean;
+  /** Запуск/остановка сбора именно этой карточки. */
+  runningBusy: boolean;
+  /** Проверка доступности именно этой карточки. */
+  probing: boolean;
+  probingAvailable: boolean;
 }) {
   const statusKey = source.running ? 'running' : source.lastStatus ?? 'idle';
   const status = STATUS_LABEL[statusKey] ?? STATUS_LABEL.idle;
@@ -475,7 +505,13 @@ function SourceCard({
 
         <div className="flex flex-wrap items-center gap-2">
           {source.running ? (
-            <button type="button" onClick={onStop} disabled={stopping} className="btn-secondary text-rose-700">
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={stopping || !source.available}
+              title={!source.available ? source.unavailableReason ?? 'Источник недоступен' : 'Остановить сбор этой площадки'}
+              className="btn-secondary text-rose-700"
+            >
               <Square className="h-4 w-4" />
               {stopping ? 'Останавливаю…' : 'Отменить сбор'}
             </button>
@@ -483,16 +519,23 @@ function SourceCard({
             <button
               type="button"
               onClick={onRun}
-              disabled={busy || !source.enabled || !source.available}
+              disabled={runningBusy || probing || !source.enabled || !source.available}
+              title={!source.available ? source.unavailableReason ?? 'Источник недоступен' : 'Запустить сбор этой площадки'}
               className="btn-primary"
             >
               <Play className="h-4 w-4" />
-              Запустить
+              {runningBusy ? 'Запускаю…' : 'Запустить'}
             </button>
           )}
-          <button type="button" onClick={onProbe} disabled={busy} className="btn-secondary">
-            <Radio className="h-4 w-4" />
-            Проверить доступ
+          <button
+            type="button"
+            onClick={onProbe}
+            disabled={probing || runningBusy || !probingAvailable}
+            title={!probingAvailable ? source.unavailableReason ?? 'Источник недоступен' : 'Проверить доступ к площадке'}
+            className="btn-secondary"
+          >
+            <Radio className={probing ? 'h-4 w-4 animate-pulse' : 'h-4 w-4'} />
+            {probing ? 'Проверяю…' : 'Проверить доступ'}
           </button>
           <button
             type="button"
@@ -567,6 +610,9 @@ function SourceCard({
 
       {expanded && (
         <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
+          {saving && (
+            <p className="text-xs text-indigo-600">Сохраняю настройки этой площадки…</p>
+          )}
           <label className="flex items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"
