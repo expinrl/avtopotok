@@ -12,6 +12,14 @@ services:
     image: avtopotok:${AVTOPOTOK_TAG:-slim}
     container_name: avtopotok
     restart: unless-stopped
+    # init: корректная обработка SIGTERM и уборка дочерних процессов (tsx → node → xray)
+    init: true
+    # Логи с ротацией: иначе при циклических перезапусках они съедят диск
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "${AVTOPOTOK_PORT:-3000}:3000"
     env_file:
@@ -34,5 +42,6 @@ services:
       timeout: 5s
       start_period: 40s
       retries: 3
+    stop_grace_period: 20s
 
 # Тома не используем: данные лежат в папке ${AVTOPOTOK_DATA:-./data} (см. volumes выше).
