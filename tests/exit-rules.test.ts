@@ -90,3 +90,37 @@ describe('обрыв соединения через прокси', () => {
     expect(existsSync('./tmp')).toBe(true);
   });
 });
+
+describe('очередь подписок на цикл', () => {
+  const groups = (sizes: number[]) =>
+    sizes.map((size, index) => ({
+      url: `f${index}.txt`,
+      items: Array.from({ length: size }, (_, i) => ({ name: `f${index}-${i}`, port: 20000 + index * 100 + i }) as never),
+    }));
+
+  it('делит лимит между всеми файлами, а не отдаёт первому', async () => {
+    const { pickForCycle } = await import('../server/parsers/vpn-manager');
+    // Так и было на деле: три файла, лимит 12 — проверялся только WHITE-SNI-RU-all.txt.
+    const picked = pickForCycle(groups([12, 20, 30]), 12) as unknown as { name: string }[];
+    expect(picked).toHaveLength(12);
+    for (const file of ['f0', 'f1', 'f2']) {
+      expect(picked.filter((item) => item.name.startsWith(file)).length).toBe(4);
+    }
+  });
+
+  it('сдвигает очередь: следующие циклы берут другие конфиги, а не те же', async () => {
+    const { pickForCycle, advanceQueue } = await import('../server/parsers/vpn-manager');
+    const six = groups([10, 10, 10, 10, 10, 10]);
+    const first = (pickForCycle(six, 12) as unknown as { name: string }[]).map((i) => i.name);
+    advanceQueue(12);
+    const second = (pickForCycle(six, 12) as unknown as { name: string }[]).map((i) => i.name);
+    expect(first).toHaveLength(12);
+    expect(second).toHaveLength(12);
+    // Ни одного повтора между соседними циклами: иначе часть выходов не проверялась бы никогда.
+    expect(second.filter((name) => first.includes(name))).toHaveLength(0);
+    // И каждый файл присутствует в обоих циклах.
+    for (const file of ['f0', 'f1', 'f2', 'f3', 'f4', 'f5']) {
+      expect(second.filter((name) => name.startsWith(file)).length).toBeGreaterThan(0);
+    }
+  });
+});

@@ -20,6 +20,8 @@ export interface VpnCheck {
   status: number;
   checkedAt: number;
   note: string;
+  /** Файл подписки, из которого взят выход: интерфейс раскладывает рабочие по файлам. */
+  file?: string | null;
 }
 
 export interface VpnState {
@@ -215,6 +217,8 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
   if (urls.length === 0) return [];
   const seen = new Set<string>();
   const configs: VpnConfig[] = [];
+  /** Конфиги по файлам: сначала собираем их врозь, потом чередуем в общую очередь. */
+  const perFile: { url: string; items: VpnConfig[] }[] = [];
   const info: VpnState['subscriptionsInfo'] = [];
   for (const url of urls) {
     let text = '';
@@ -240,26 +244,20 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
       continue;
     }
     const stats: SubscriptionStats = parseSubscriptionStats(text);
-    const before = configs.length;
+    const mine: VpnConfig[] = [];
     for (const item of stats.configs) {
       if (seen.has(item.name)) continue;
       seen.add(item.name);
-      configs.push(item);
+      mine.push(item);
       fileOf.set(item.name, url);
     }
-    // Файл может быть больше лимита на цикл: тогда проверятся не все выходы из него,
-    // и это должно быть видно именно у файла, а не только в общей строке.
-    const fromFile = configs.length - before;
-    const room = Math.max(0, config.vpnMaxConfigs - before);
-    const checked = Math.min(fromFile, room);
+    perFile.push({ url, items: mine });
+    // Сколько выходов из файла попадёт в цикл, решается после разбора всех файлов: раньше лимит
+    // тратился на первый файл, и остальные файлы показывали «найдено: 12, рабочих: 0».
     log(
       `подписка ${new URL(url).pathname.split('/').pop() ?? url}: строк ${stats.lines}, ` +
-        `похожих на конфиг ${stats.candidates}, разобрано ${stats.parsed}, ` +
-        `в проверку ${checked}${checked < fromFile ? ` из ${fromFile} (лимит VPN_MAX_CONFIGS)` : ''}`,
+        `похожих на конфиг ${stats.candidates}, разобрано ${stats.parsed}`,
     );
-    if (checked < fromFile) {
-      log(`  за цикл проверяем только ${checked} выходов: поднимите VPN_MAX_CONFIGS, если нужно больше`);
-    }
     for (const sample of stats.samples) log(`  пример: ${sample}`);
     info.push({
       url,
@@ -269,23 +267,95 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
       lines: stats.lines,
       candidates: stats.candidates,
       parsed: stats.parsed,
-      checked,
+      checked: 0,
       working: 0,
       skipped: stats.skipped,
       samples: stats.samples,
     });
   }
+  // Общая очередь: файлы чередуются, поэтому лимит делится между подписками, а не уходит
+  // целиком в первый файл (именно так из трёх файлов проверялся только один).
+  // В state.configsInSubscriptions попадает общее число конфигов, в configs — очередь без срезки.
+  if (perFile.length > 0) rotationStart = (rotationStart + 1) % perFile.length;
+  configs.push(...pickForCycle(perFile, Number.MAX_SAFE_INTEGER));
+  // Кольцо строится без сдвига — курсор двигаем после отбора, чтобы очередь шла вперёд.
+  advanceQueue(Math.min(config.vpnMaxConfigs, configs.length));
+
+  // Что именно попало в цикл — по файлам. Ротация: файл, чьи конфиги в прошлый раз не
+  // проверялись, идёт первым, чтобы со временем проверились все, а не одни и те же.
+  const picked = pickForCycle(perFile, config.vpnMaxConfigs);
+  const byUrl = new Map(info.map((entry) => [entry.url, entry]));
+  const pickedNames = new Set(picked.map((item) => item.name));
+  for (const entry of perFile) {
+    const target = byUrl.get(entry.url);
+    if (!target) continue;
+    target.checked = entry.items.filter((item) => pickedNames.has(item.name)).length;
+    const rest = entry.items.length - target.checked;
+    if (rest > 0) {
+      log(
+        `  ${entry.url.split('/').pop() ?? entry.url}: ${rest} конфигов не вошли в цикл ` +
+          `(лимит VPN_MAX_CONFIGS=${config.vpnMaxConfigs}) — будут в следующих циклах`,
+      );
+    }
+  }
+
   state.fetchedAt = Date.now();
   state.configsInSubscriptions = configs.length;
   state.subscriptionsInfo = info;
-  state.configs = Math.min(configs.length, config.vpnMaxConfigs);
+  state.configs = picked.length;
   if (configs.length > config.vpnMaxConfigs) {
     log(
-      `в подписках ${configs.length} конфигов, за цикл проверяем ${config.vpnMaxConfigs} ` +
-        `(меняется в .env: VPN_MAX_CONFIGS)`,
+      `в подписках ${configs.length} конфигов из ${perFile.length} файлов, за цикл проверяем ` +
+        `${Math.min(config.vpnMaxConfigs, configs.length)} ` +
+        `(меняется в .env: VPN_MAX_CONFIGS); остальные — в следующих циклах, файлы чередуются`,
     );
   }
-  return configs.slice(0, config.vpnMaxConfigs);
+  return picked;
+}
+
+/** Чередование файлов: 1-й из каждого, потом 2-й из каждого и так далее. */
+export function interleave(groups: VpnConfig[][]): VpnConfig[] {
+  const out: VpnConfig[] = [];
+  const longest = Math.max(0, ...groups.map((g) => g.length));
+  for (let i = 0; i < longest; i++) {
+    for (const group of groups) {
+      if (group[i]) out.push(group[i]);
+    }
+  }
+  return out;
+}
+
+/** С какого файла начинать чередование в этом цикле (ротация между циклами). */
+let rotationStart = 0;
+
+/**
+ * Отбирает конфиги на цикл так, чтобы лимит делился между всеми файлами, а не уходил в первый,
+ * и чтобы очередь сдвигалась от цикла к циклу.
+ *
+ * Сдвиг идёт по общему кольцу конфигов (`orderStart`), а не «начни со следующего файла»:
+ * файлов может быть больше, чем слотов в лимите (например, 6 файлов и 12 конфигов — по 2 на
+ * файл), и тогда сдвиг на файл возвращал бы всё время те же первые конфиги.
+ */
+export function pickForCycle(perFile: { url: string; items: VpnConfig[] }[], limit: number): VpnConfig[] {
+  if (perFile.length === 0) return [];
+  const groups = perFile.map((entry) => entry.items);
+  const rotated = [...groups.slice(rotationStart), ...groups.slice(0, rotationStart)];
+  const ring = interleave(rotated);
+  if (ring.length === 0) return [];
+  const start = ring.length > limit ? queue.start % ring.length : 0;
+  const out: VpnConfig[] = [];
+  for (let i = 0; i < Math.min(limit, ring.length); i++) out.push(ring[(start + i) % ring.length]);
+  return out;
+}
+
+const queue = {
+  /** С какого конфига кольца начинать очередь: сдвигается на размер цикла, чтобы проверить всё. */
+  start: 0,
+};
+
+/** Сдвигает очередь для следующего цикла (по числу проверенных за цикл конфигов). */
+export function advanceQueue(checked: number): void {
+  queue.start += Math.max(0, checked);
 }
 
 // ---------------------------------------------------------------------------
@@ -424,7 +494,18 @@ export async function refreshVpnExits(): Promise<number[]> {
       state.lastError = 'В подписках не нашлось поддерживаемых конфигов';
       return [];
     }
-    log(`конфигов в подписках: ${configs.length}`);
+    const failedFiles = state.subscriptionsInfo.filter((info) => !info.ok);
+    if (configs.length < config.vpnMaxConfigs / 2 && failedFiles.length > 0) {
+      // Часть подписок не скачалась — пул меньше, чем мог бы быть. Это видно сразу, а не по числу.
+      logSource(
+        `не скачалось ${failedFiles.length} из ${state.subscriptionsInfo.length} подписок: ` +
+          failedFiles.map((info) => `${info.url.split('/').pop() ?? info.url} (${info.error})`).join('; '),
+      );
+    }
+    log(
+      `конфигов в подписках: ${state.subscriptionsInfo.reduce((sum, i) => sum + i.parsed, 0)} ` +
+        `из ${state.subscriptionsInfo.filter((i) => i.ok).length} файлов, за цикл проверяем ${configs.length}`,
+    );
 
     // Поднимаем всё, чего ещё нет.
     for (const item of configs) startXray(binary, item);
@@ -479,6 +560,7 @@ export async function refreshVpnExits(): Promise<number[]> {
           status: out.status,
           checkedAt: Date.now(),
           note: `${out.note} · ${Math.round((Date.now() - began) / 1000)} с`,
+          file: fileOf.get(item.name) ?? null,
         };
       } catch (err) {
         result = {
@@ -489,6 +571,7 @@ export async function refreshVpnExits(): Promise<number[]> {
           status: 0,
           checkedAt: Date.now(),
           note: String((err as Error).message).replace(/\s+/g, ' ').slice(0, 120),
+          file: fileOf.get(item.name) ?? null,
         };
       }
       return result;
@@ -505,6 +588,7 @@ export async function refreshVpnExits(): Promise<number[]> {
         status: 0,
         checkedAt: Date.now(),
         note: 'туннель есть, браузером не проверялся',
+        file: fileOf.get(item.name) ?? null,
       })),
     );
 

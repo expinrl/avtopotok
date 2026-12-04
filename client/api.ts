@@ -30,6 +30,8 @@ export interface VpnCheck {
   status: number;
   checkedAt: number;
   note: string;
+  /** Файл подписки, из которого взят выход: по нему рабочие раскладываются по файлам. */
+  file?: string | null;
 }
 
 export interface CatalogState {

@@ -359,40 +359,63 @@ function VpnPanel({ state }: { state: VpnState }) {
         Подписки <code>igareck/vpn-configs-for-russia</code> → Xray → локальные HTTP-прокси: {summary}.
         {' '}Серверов в подписках: <strong>{state.configsInSubscriptions}</strong>, за цикл берём{' '}
         <strong>{Math.min(state.maxConfigs, state.configsInSubscriptions)}</strong> (<code>VPN_MAX_CONFIGS</code>);
-        туннель поднялся у <strong>{state.tunnels ?? 0}</strong>, браузером проверяем{' '}
-        <strong>{Math.min(state.browserChecks ?? 0, state.tunnels ?? 0)}</strong> (<code>VPN_BROWSER_CHECKS</code>),
-        остальные живые идут в пул без проверки.
+        туннель поднялся у <strong>{state.tunnels ?? 0}</strong>, все живые сразу идут в общий пул.
+        Браузером дополнительно проверяем <strong>{Math.min(state.browserChecks ?? 0, state.tunnels ?? 0)}</strong>{' '}
+        (<code>VPN_BROWSER_CHECKS</code>) — это проверка «Авито отдал карточки», а не условие попадания в пул.
       </p>
       {state.subscriptionsInfo.length > 0 && (
-        <ul className="mt-2 space-y-1 text-xs">
+        <div className="mt-2 space-y-1">
           {state.subscriptionsInfo.map((info) => {
             const name = info.url.split('/').pop() ?? info.url;
+            // Выходы этого файла: показываем только рабочие, и только по запросу — иначе
+            // список превращается в портянку на весь экран.
+            const mine = working.filter((c) => c.file === info.url);
             return (
-              <li key={info.url} className="flex flex-wrap items-baseline gap-x-3 rounded-lg bg-slate-50 px-2 py-1.5">
-                <span className="font-medium text-slate-700">{name}</span>
-                {info.ok ? (
-                  <span className="text-slate-500">
-                    найдено: <strong className="text-slate-700">{info.parsed}</strong> · рабочих:{' '}
-                    <strong className={info.working > 0 ? 'text-emerald-700' : 'text-rose-600'}>{info.working}</strong>
-                    {info.checked < info.parsed && (
-                      <span className="text-slate-400"> (в проверке {info.checked})</span>
+              <details key={info.url} className="rounded-lg bg-slate-50 px-2 py-1.5 text-xs" open={false}>
+                <summary className="flex cursor-pointer flex-wrap items-baseline gap-x-3">
+                  <span className="font-medium text-slate-700">{name}</span>
+                  {info.ok ? (
+                    <span className="text-slate-500">
+                      найдено: <strong className="text-slate-700">{info.parsed}</strong> · рабочих:{' '}
+                      <strong className={info.working > 0 ? 'text-emerald-700' : 'text-rose-600'}>{info.working}</strong>
+                      {info.checked < info.parsed && (
+                        <span className="text-slate-400"> (в проверке {info.checked})</span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-rose-600">не скачался: {info.error}</span>
+                  )}
+                </summary>
+                {info.ok && (
+                  <ul className="mt-1.5 space-y-0.5 border-t border-slate-200 pt-1.5 text-slate-600">
+                    {mine.length === 0 ? (
+                      <li className="text-slate-400">из этого файла рабочих выходов нет</li>
+                    ) : (
+                      mine.map((c) => (
+                        <li key={c.port} className="flex flex-wrap gap-x-2">
+                          <span className="font-mono text-[11px] text-slate-700">127.0.0.1:{c.port}</span>
+                          <span className="text-slate-500">{prettyExitName(c.name)}</span>
+                          <span className={c.note.startsWith('туннель есть, браузером') ? 'text-amber-600' : 'text-emerald-700'}>
+                            {c.note}
+                          </span>
+                        </li>
+                      ))
                     )}
-                  </span>
-                ) : (
-                  <span className="text-rose-600">не скачался: {info.error}</span>
+                  </ul>
                 )}
-              </li>
+              </details>
             );
           })}
-        </ul>
+        </div>
       )}
       {!state.running && state.subscriptionsInfo.length > 0 && state.subscriptionsInfo.some((i) => i.ok) &&
-        state.subscriptionsInfo.every((i) => i.checked > 0 || i.working > 0) &&
         state.subscriptionsInfo.reduce((sum, i) => sum + i.checked, 0) <
           state.subscriptionsInfo.reduce((sum, i) => sum + i.parsed, 0) && (
           <p className="mt-1 text-xs text-amber-700">
-            Часть файлов не попала в цикл из-за лимита <code>VPN_MAX_CONFIGS</code> — увеличьте его,
-            чтобы проверять все конфиги.
+            В цикл попало {state.subscriptionsInfo.reduce((sum, i) => sum + i.checked, 0)} из{' '}
+            {state.subscriptionsInfo.reduce((sum, i) => sum + i.parsed, 0)} конфигов: лимит{' '}
+            <code>VPN_MAX_CONFIGS</code>. Остальные проверятся в следующих циклах — файлы чередуются,
+            так что со временем проверяются все; поднимите лимит, если нужно за один раз.
           </p>
         )}
       {state.lastError && <p className="mt-1 text-rose-600">Ошибка: {state.lastError}</p>}
@@ -401,17 +424,17 @@ function VpnPanel({ state }: { state: VpnState }) {
         {state.lastRunMs ? ` (${Math.round(state.lastRunMs / 1000)} с)` : ''}
         {state.nextRunAt ? ` · следующая автоматически ${formatDateTime(new Date(state.nextRunAt).toISOString())}` : ''}
       </p>
-      {working.length > 0 && (
-        <ul className="mt-2 flex flex-wrap gap-2">
-          {working.map((c) => (
-            <li key={c.port} className="rounded-full bg-emerald-50 px-3 py-1 text-xs text-emerald-700">
-              {c.name} · :{c.port} · {c.note}
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
+}
+
+/**
+ * Имя выхода из подписки: `ya.ru 10.0.0.1:443` (SNI + адрес). В списке важнее адрес,
+ * SNI оставляем в скобках — по нему видно, каким доменом маскируется соединение.
+ */
+function prettyExitName(name: string): string {
+  const match = /^(\S+)\s+(\S+)$/.exec(name.trim());
+  return match ? `${match[2]} (sni ${match[1]})` : name;
 }
 
 function SourceCard({
