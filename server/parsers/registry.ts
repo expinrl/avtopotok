@@ -47,6 +47,16 @@ export interface RunResult {
   durationMs: number;
 }
 
+/** «1 страница», «3 страницы», «11 страниц» — для читаемых сообщений. */
+function plural(count: number, one: string, few: string, many: string): string {
+  const mod100 = Math.abs(count) % 100;
+  const mod10 = mod100 % 10;
+  if (mod100 >= 11 && mod100 <= 14) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
 function hostOf(adapter: SourceAdapter): string | null {
   try {
     return adapter.siteUrl ? new URL(adapter.siteUrl).host : null;
@@ -345,6 +355,11 @@ export async function runSource(
     for (const newId of upsert.newIds) emit('listing:new', { id: newId, source: id });
     for (const changedId of upsert.priceChangedIds) emit('listing:updated', { id: changedId, source: id });
 
+    // 404 — это отсутствующая страница, а не сбой площадки: если ничего другого не случилось,
+    // запуск считается нормальным, а причина остаётся в журнале, а не в «последней ошибке».
+    const pageErrors = errors.filter((message) => message.includes('(404)'));
+    const realErrors = errors.filter((message) => !message.includes('(404)'));
+
     if (abortedByUser) {
       pushLog(
         id,
@@ -357,7 +372,10 @@ export async function runSource(
         `Получено ${stats.fetched}, новых ${stats.created}, обновлено ${stats.updated}, изменений цен ${stats.priceChanges}`,
         'ok',
       );
-      for (const pageError of output.errors.slice(0, 10)) pushLog(id, pageError, 'warn');
+      for (const pageError of output.errors.slice(0, 10)) pushLog(id, pageError, pageError.includes('(404)') ? 'info' : 'warn');
+      if (pageErrors.length > 10) {
+        pushLog(id, `Ещё ${pageErrors.length - 10} ${plural(pageErrors.length - 10, 'адрес', 'адреса', 'адресов')} не существует (404)`);
+      }
     }
 
     if (
@@ -431,8 +449,8 @@ export async function runSource(
       ? 'Сбор остановлен пользователем'
       : blockedMessage
         ? blockedMessage
-        : errors.length > 0
-          ? errors.slice(0, 8).join('; ')
+        : realErrors.length > 0
+          ? realErrors.slice(0, 8).join('; ')
           : null;
 
     finishRun(runId, status, stats, errorText);

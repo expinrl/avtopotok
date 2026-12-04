@@ -358,17 +358,24 @@ export const CATALOG_TTL_HOURS = 24;
 const NOT_A_MAKE = new Set([
   'all', 'geo', 'super', 'info', 'news', 'sale', 'used', 'new', 'auto', 'cars', 'sitemap',
   'brands', 'catalog', 'photo', 'review', 'otzyv', 'china', 'moto', 'truck', 'bus', 'parts',
+  // Разделы и страны, ссылки на которые есть в каталоге, но марками они не являются.
+  'rossiya', 'moskva', 'sankt-peterburg', 'spb', 'japan', 'korea', 'germany', 'usa',
+  'credit', 'insurance', 'strahovka', 'kasko', 'osago', 'vin', 'proverka', 'check',
+  'dealers', 'salon', 'salons', 'magazine', 'zhurnal', 'forum', 'reviews', 'video',
 ]);
 
 /**
  * Разбирает каталог Дрома. Марки — ссылки вида `/toyota/` в каталоге, города — ссылки
- * вида `/moscow/` в «гео». У Дрома оба списка выглядят одинаково, поэтому города
- * отделяются по справочнику: если страница каталога марок содержит ссылки на города
- * из раздела «гео», они не попадут в марки благодаря запрещённым служебным путям выше.
+ * вида `/moscow/` в «гео». У Дрома обе ссылки выглядят одинаково (`/слово/`), поэтому
+ * город, попавший в каталог марок, отделяется по уже собранному справочнику городов.
+ * Служебные пути отсекаются списком NOT_A_MAKE.
  */
 function parseDromCatalog(html: string, kind: 'make' | 'region') {
-  const parse = kind === 'make' ? parseMakeCatalog(html, MAKE_LINK) : parseRegionCatalog(html, REGION_LINK);
-  return parse.filter((e) => !NOT_A_MAKE.has(e.slug));
+  if (kind === 'region') {
+    return parseRegionCatalog(html, REGION_LINK).filter((e) => !NOT_A_MAKE.has(e.slug));
+  }
+  const cities = new Set(loadRegionCatalog('drom').map((r) => r.slug));
+  return parseMakeCatalog(html, MAKE_LINK).filter((e) => !NOT_A_MAKE.has(e.slug) && !cities.has(e.slug));
 }
 
 async function loadDromPage(url: string): Promise<string> {
@@ -408,6 +415,8 @@ function selectBrands(cfg: SourceConfig, advance: boolean): string[] {
   // `brands: ['all']` — обход всего каталога марок, снятого со страниц Дрома.
   const wholeCatalog = configured.includes('all') || configured.filter((b) => b && b !== 'all').length === 0;
   const catalog = wholeCatalog ? loadMakeCatalog('drom').map((m) => m.slug) : [];
+  // Справочник площадки важнее сохранённого списка настроек: список марок мог остаться
+  // от прежней версии (там были и города), а справочник — это то, что площадка отдаёт сейчас.
   const all =
     catalog.length > 0
       ? catalog
@@ -534,6 +543,67 @@ function paginate(region: string, path: string, from: number, count: number): st
   return urls;
 }
 
+export /** Сколько времени адрес, отдавший 404, не запрашиваем снова. */
+const NOT_FOUND_TTL_MS = 30 * 24 * 3_600_000;
+/** Адреса, которые площадка уже не нашла: марка/модель могли исчезнуть из каталога. */
+const notFound = new Map<string, number>();
+
+function recentlyNotFound(key: string): boolean {
+  const at = notFound.get(key);
+  if (!at) return false;
+  if (Date.now() - at > NOT_FOUND_TTL_MS) {
+    notFound.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Запоминает 404. Считать это сбоем нельзя: страницы нет, и повторять её бессмысленно.
+ * Ключ — путь без страницы: `/audi/toyota/` (битая марка или модель), а не отдельная страница.
+ */
+export function rememberNotFound(url: string): string | null {
+  try {
+    const path = new URL(url).pathname.replace(/\/all\/page\d+\/?$/, '/');
+    const key = path.replace(/^\/+|\/+$/g, '');
+    if (!key) return null;
+    notFound.set(key, Date.now());
+    return key;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Проверяет сохранённый справочник марок и выбрасывает то, что маркой не является:
+ * города (`/moskva/`), страницы разделов и прочие пути, попавшие туда при разборе каталога.
+ * Возвращает число оставшихся марок.
+ */
+export function cleanMakeCatalog(): number {
+  const entries = loadMakeCatalog('drom');
+  if (entries.length === 0) return 0;
+  const cities = new Set(loadRegionCatalog('drom').map((r) => r.slug));
+  // У марки Дрома в каталоге всегда известен счётчик моделей; у городов и разделов его нет.
+  const keep = entries.filter((e) => !NOT_A_MAKE.has(e.slug) && !cities.has(e.slug) && (e.modelsCount ?? 0) > 0);
+  if (keep.length === entries.length || keep.length === 0) return entries.length;
+  saveCatalog('drom', 'make', keep.map((m) => ({ slug: m.slug, name: m.name, modelsCount: m.modelsCount })));
+  return keep.length;
+}
+
+/** Отбрасывает маски/модели, которые площадка уже не отдаёт. */
+function dropNotFound(groups: string[][]): string[][] {
+  return groups
+    .map((group) => group.filter((url) => {
+      try {
+        const path = new URL(url).pathname.replace(/^\/+|\/+$/g, '').replace(/\/all\/page\d+$/, '');
+        return !recentlyNotFound(path);
+      } catch {
+        return true;
+      }
+    }))
+    .filter((group) => group.length > 0);
+}
+
 export function buildSearchUrlGroups(cfg: SourceConfig, advance = false): string[][] {
   const brands = selectBrands(cfg, advance);
   const pages = Math.min(Math.max(Number(cfg.pages ?? 2), 1), 10);
@@ -555,7 +625,7 @@ export function buildSearchUrlGroups(cfg: SourceConfig, advance = false): string
     const count = Math.max(0, Math.min(modelPages, 11 - startPage));
     if (count > 0) groups.push(paginate(region, `${brand}/${model}`, startPage, count));
   }
-  return groups;
+  return dropNotFound(groups);
 }
 
 function buildSearchUrls(cfg: SourceConfig): string[] {
@@ -569,6 +639,13 @@ function buildSearchUrls(cfg: SourceConfig): string[] {
  */
 async function prepareCatalogs(ctx: ParseContext): Promise<void> {
   const cfg = ctx.config;
+  // В сохранённом справочнике могли остаться города и разделы с прежних версий парсера:
+  // из-за них обход запрашивал `/audi/toyota/` и получал 404. Чистим до построения плана.
+  const before = loadMakeCatalog('drom').length;
+  const after = cleanMakeCatalog();
+  if (before > 0 && after < before) {
+    ctx.log(`Справочник марок Дрома очищен: было ${before}, осталось ${after} (города и разделы убраны)`);
+  }
   const configured = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
   const wholeCatalog = configured.includes('all') || configured.filter((b) => b && b !== 'all').length === 0;
   const region = String(cfg.region ?? 'all').toLowerCase();
@@ -653,6 +730,27 @@ export const dromAdapter: SourceAdapter = {
     let blocked: string | null = null;
     let rateLimited = 0;
 
+    // План обхода виден до первого запроса: что именно будем запрашивать и сколько страниц.
+    // Если здесь города или «марка/марка» — значит справочник площадки разобрался неверно.
+    const words = (count: number, forms: [string, string, string]) => {
+      const mod100 = count % 100;
+      const mod10 = count % 10;
+      if (mod100 >= 11 && mod100 <= 14) return forms[2];
+      if (mod10 === 1) return forms[0];
+      return mod10 >= 2 && mod10 <= 4 ? forms[1] : forms[2];
+    };
+    // Без справочника городов обход идёт по всей стране: так и пишем, чтобы адрес без города не пугал.
+    const region = regionList(ctx.config);
+    ctx.log(region.length === 1 && !region[0] ? 'Город не выбран (справочник не снят) — обход по всей России' : `Город обхода: ${region.join(', ')}`);
+    const plan = groups.map((group) => {
+      const path = new URL(group[0]).pathname.replace(/^\/+|\/+$/g, '');
+      return group.length > 1 ? `${path} (${group.length} ${words(group.length, ['страница', 'страницы', 'страниц'])})` : path;
+    });
+    ctx.log(
+      `План обхода: ${groups.length} ${words(groups.length, ['адрес', 'адреса', 'адресов'])} — ` +
+        `${plan.slice(0, 8).join(', ')}${plan.length > 8 ? ` и ещё ${plan.length - 8}` : ''}`,
+    );
+
     outer: for (const group of groups) {
       for (let i = 0; i < group.length; i++) {
         const url = group[i];
@@ -669,6 +767,12 @@ export const dromAdapter: SourceAdapter = {
             added++;
           }
           ctx.log(`${url}: ${items.length} объявлений (уникальных: ${added})`);
+          // Ни одного объявления на первой странице марки/модели — такого адреса у площадки нет
+          // (например, `/audi/toyota/` из битого справочника). Не запрашиваем его снова.
+          if (items.length === 0 && i === 0) {
+            const key = rememberNotFound(url);
+            if (key) ctx.log(`${url}: объявлений нет — больше этот адрес не запрашиваю (${key})`);
+          }
           if (items.length === 0) break; // Дальше страниц нет.
         } catch (err) {
           if (err instanceof RateLimitWaitError) {
@@ -690,17 +794,14 @@ export const dromAdapter: SourceAdapter = {
             ctx.log(`Доступ ограничен: ${err.message}. Остановлено на ${url}`);
             break outer;
           }
-          if (err instanceof RateLimitWaitError) {
-            // Площадка на паузе: не ждём здесь, а переходим к следующей марке.
-            ctx.log(`${url}: ${err.message}`);
-            errors.push(`${url}: ${err.message}`);
-            break;
-          }
           if (err instanceof HttpStatusError && err.status === 404) {
-            errors.push(`${url}: страница не найдена (404)`);
-          } else {
-            errors.push(`${url}: ${errorMessage(err)}`);
+            // Страницы нет — это не сбой площадки и не повод ждать. Запоминаем адрес,
+            // чтобы следующие запуски не тратили на него запросы и время.
+            const key = rememberNotFound(url);
+            errors.push(`${url}: страница не найдена (404)${key ? `, больше не запрашиваю (${key})` : ''}`);
+            continue;
           }
+          errors.push(`${url}: ${errorMessage(err)}`);
           break;
         }
       }

@@ -148,6 +148,14 @@ describe('адаптивный темп', () => {
     expect(getRateLimitState('adaptive.test')).toMatchObject({ spacingMs: 80, cooldownMs: 10 * MIN, successes: 0 });
   });
 
+  it('404 не ставит паузу на площадку', async () => {
+    // Ответ 404 — отсутствующая страница: ни паузы после блокировки, ни ужесточения темпа.
+    net.respond = () => new Response('нет такой страницы', { status: 404 });
+    const opts = { delayMs: 0, adaptive: true, cooldownMs: 20 * MIN };
+    await expect(fetchText('https://notfound.test/kia/', opts)).rejects.toMatchObject({ status: 404 });
+    expect(getRateLimitState('notfound.test')).toMatchObject({ cooldownUntil: 0, spacingMs: 0, successes: 0 });
+  });
+
   it('не ждёт паузу дольше допустимого', async () => {
     net.respond = blocked;
     setRateLimitState('adaptive.test', { cooldownUntil: Date.now() + 40 * MIN });

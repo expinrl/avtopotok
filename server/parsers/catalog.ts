@@ -124,7 +124,14 @@ export function parseRegionCatalog(html: string, linkPattern: RegExp): RegionEnt
 // Хранилище
 // ---------------------------------------------------------------------------
 
-/** Сохраняет справочник площадки (полная замена справочника этого вида). */
+/**
+ * Сохраняет справочник площадки — полная замена справочника этого вида.
+ *
+ * Раньше здесь был только upsert, и справочник мог лишь расти: марки и города, которых
+ * площадка больше не отдаёт (или которые попали туда по ошибке разбора), оставались в нём
+ * навсегда. Дром из-за этого запрашивал `/audi/toyota/` и получал 404. Поэтому записи,
+ * которых нет в новом списке, удаляются.
+ */
 export function saveCatalog(source: string, kind: 'make' | 'region', entries: { slug: string; name: string; modelsCount?: number | null }[]): number {
   const db = getDb();
   const now = new Date().toISOString();
@@ -137,8 +144,12 @@ export function saveCatalog(source: string, kind: 'make' | 'region', entries: { 
        fetched_at = excluded.fetched_at,
        kind = excluded.kind`,
   );
+  const remove = db.prepare(
+    `DELETE FROM make_catalog WHERE source = ? AND kind = ? AND slug NOT IN (SELECT value FROM json_each(?))`,
+  );
   const tx = db.transaction((rows: typeof entries) => {
     for (const row of rows) insert.run(source, row.slug, row.name, row.modelsCount ?? null, now, kind);
+    remove.run(source, kind, JSON.stringify(rows.map((row) => row.slug)));
   });
   tx(entries);
   return entries.length;
