@@ -36,6 +36,9 @@ ${COMPOSE[@]} version >/dev/null 2>&1 || {
 }
 
 PORT="${AVTOPOTOK_PORT:-$(env_get PORT)}"; PORT="${PORT:-3000}"
+# Куда складывать базу на хосте (по умолчанию — папка data рядом с проектом)
+DATA_DIR="${AVTOPOTOK_DATA:-./data}"
+mkdir -p "$DATA_DIR" 2>/dev/null || true
 
 # .env при необходимости создаём: контейнер читает его через env_file
 if [ ! -f .env ]; then
@@ -130,13 +133,14 @@ case "$CMD" in
     for files in "-f docker-compose.yml -f docker-compose.browser.yml" "-f docker-compose.yml"; do
       "${COMPOSE[@]}" $files down --remove-orphans >/dev/null 2>&1 || true
     done
-    ok "Контейнер остановлен. База сохранена в томе avtopotok-data."
+    ok "Контейнер остановлен. База осталась в папке $DATA_DIR."
     ;;
   reset)
     for files in "-f docker-compose.yml -f docker-compose.browser.yml" "-f docker-compose.yml"; do
       "${COMPOSE[@]}" $files down --remove-orphans --volumes >/dev/null 2>&1 || true
     done
-    ok "Контейнер и база удалены. Следующий запуск начнёт собирать объявления с нуля."
+    rm -f "$DATA_DIR"/avtopotok.db "$DATA_DIR"/avtopotok.db-wal "$DATA_DIR"/avtopotok.db-shm
+    ok "Контейнер остановлен, база в $DATA_DIR удалена. Следующий запуск начнёт собирать с нуля."
     ;;
   *)
     die "Использование: ./run.sh [up|up-full|logs|status|sh|down|reset]"

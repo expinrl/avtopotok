@@ -23,7 +23,9 @@ services:
       DB_PATH: /app/data/avtopotok.db
       XRAY_PATH: /app/vendor/xray/xray
     volumes:
-      - avtopotok-data:/app/data
+      # База и прочие данные — в папке проекта, а не в томе Docker: файл виден и переносится
+      # обычным копированием. Путь можно поменять: AVTOPOTOK_DATA=/d/avtopotok-data ./run.sh up
+      - ${AVTOPOTOK_DATA:-./data}:/app/data
     # Chromium в контейнере стабильнее с увеличенным /dev/shm
     shm_size: "1gb"
     healthcheck:
@@ -33,5 +35,4 @@ services:
       start_period: 40s
       retries: 3
 
-volumes:
-  avtopotok-data:
+# Тома не используем: данные лежат в папке ${AVTOPOTOK_DATA:-./data} (см. volumes выше).
