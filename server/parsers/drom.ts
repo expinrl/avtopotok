@@ -10,6 +10,7 @@ import {
   describePacing,
   errorMessage,
   type RateLimitOptions,
+  RateLimitWaitError,
 } from './http';
 import { getKnownListingUrls } from '../db/repo';
 import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
@@ -669,6 +670,12 @@ export const dromAdapter: SourceAdapter = {
           ctx.log(`${url}: ${items.length} объявлений (уникальных: ${added})`);
           if (items.length === 0) break; // Дальше страниц нет.
         } catch (err) {
+          if (err instanceof RateLimitWaitError) {
+            // Площадка на паузе: не ждём здесь, а переходим к следующей марке.
+            ctx.log(`${url}: ${err.message}`);
+            errors.push(`${url}: ${err.message}`);
+            break;
+          }
           if (err instanceof SourceBlockedError) {
             if (err.retryable && rateLimited < MAX_RATE_LIMIT_RETRIES) {
               // Лимит частоты: пережидаем паузу и повторяем тот же адрес.

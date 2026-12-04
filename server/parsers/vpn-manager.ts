@@ -7,7 +7,7 @@ import { Socket } from 'node:net';
 import path from 'node:path';
 import { config, rootDir } from '../config';
 import { isRunning } from './registry';
-import { parseSubscription, type VpnConfig } from './vpn-configs';
+import { parseSubscriptionStats, type SubscriptionStats, type VpnConfig } from './vpn-configs';
 
 export interface VpnCheck {
   name: string;
@@ -34,6 +34,22 @@ export interface VpnState {
   nextRunAt: number;
   /** Сколько проверено за последние сутки (грубая оценка нагрузки). */
   checksTotal: number;
+  /** Сколько конфигов реально было в подписках (до лимита VPN_MAX_CONFIGS). */
+  configsInSubscriptions: number;
+  /** Лимит проверки за цикл (VPN_MAX_CONFIGS). */
+  maxConfigs: number;
+  /** По каждой подписке: строк, кандидатов, разобрано, что отброшено. */
+  subscriptionsInfo: {
+    url: string;
+    ok: boolean;
+    error: string | null;
+    bytes: number;
+    lines: number;
+    candidates: number;
+    parsed: number;
+    skipped: Record<string, number>;
+    samples: string[];
+  }[];
 }
 
 type Checker = (port: number) => Promise<{ cards: number; status: number; note: string }>;
@@ -52,6 +68,9 @@ const state: VpnState = {
   lastError: null,
   nextRunAt: 0,
   checksTotal: 0,
+  configsInSubscriptions: 0,
+  maxConfigs: config.vpnMaxConfigs,
+  subscriptionsInfo: [],
 };
 
 const children = new Map<number, ChildProcess>();
@@ -97,22 +116,72 @@ async function fetchSubscription(url: string): Promise<string> {
   return text;
 }
 
-/** Скачивает подписки и разбирает их в конфиги Xray (не больше `limit` штук). */
+/**
+ * Скачивает подписки и разбирает их в конфиги Xray (не больше `limit` штук).
+ * Диагностика по каждой подписке сохраняется в состоянии: в интерфейсе видно, сколько строк
+ * было в файле, сколько разобралось и что отброшено — это отвечает на вопрос «почему так мало».
+ */
 export async function loadConfigs(): Promise<VpnConfig[]> {
   const urls = state.subscriptions;
   if (urls.length === 0) return [];
   const seen = new Set<string>();
   const configs: VpnConfig[] = [];
+  const info: VpnState['subscriptionsInfo'] = [];
   for (const url of urls) {
-    const text = await fetchSubscription(url);
-    for (const item of parseSubscription(text)) {
+    let text = '';
+    try {
+      text = await fetchSubscription(url);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log(`подписка не загрузилась: ${url} — ${message}`);
+      state.lastError = `Подписка не загрузилась: ${message}`;
+      info.push({
+        url,
+        ok: false,
+        error: message,
+        bytes: 0,
+        lines: 0,
+        candidates: 0,
+        parsed: 0,
+        skipped: {},
+        samples: [],
+      });
+      continue;
+    }
+    const stats: SubscriptionStats = parseSubscriptionStats(text);
+    log(
+      `подписка ${new URL(url).pathname.split('/').pop() ?? url}: строк ${stats.lines}, ` +
+        `похожих на конфиг ${stats.candidates}, разобрано ${stats.parsed}`,
+    );
+    for (const [reason, count] of Object.entries(stats.skipped)) log(`  отброшено (${reason}): ${count}`);
+    for (const sample of stats.samples) log(`  пример: ${sample}`);
+    for (const item of stats.configs) {
       if (seen.has(item.name)) continue;
       seen.add(item.name);
       configs.push(item);
     }
+    info.push({
+      url,
+      ok: true,
+      error: null,
+      bytes: text.length,
+      lines: stats.lines,
+      candidates: stats.candidates,
+      parsed: stats.parsed,
+      skipped: stats.skipped,
+      samples: stats.samples,
+    });
   }
   state.fetchedAt = Date.now();
-  state.configs = configs.length;
+  state.configsInSubscriptions = configs.length;
+  state.subscriptionsInfo = info;
+  state.configs = Math.min(configs.length, config.vpnMaxConfigs);
+  if (configs.length > config.vpnMaxConfigs) {
+    log(
+      `в подписках ${configs.length} конфигов, за цикл проверяем ${config.vpnMaxConfigs} ` +
+        `(меняется в .env: VPN_MAX_CONFIGS)`,
+    );
+  }
   return configs.slice(0, config.vpnMaxConfigs);
 }
 
@@ -172,7 +241,7 @@ async function waitForPort(port: number, timeoutMs = 8_000): Promise<boolean> {
       socket.connect(port, '127.0.0.1');
     });
     if (ok) return true;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, 120));
   }
   return false;
 }
@@ -257,7 +326,7 @@ export async function refreshVpnExits(): Promise<number[]> {
     // Поднимаем всё, чего ещё нет.
     for (const item of configs) startXray(binary, item);
     const ready = (
-      await mapLimit(configs, 16, async (item) => ((await waitForPort(item.port, 5_000)) ? item : null))
+      await mapLimit(configs, 32, async (item) => ((await waitForPort(item.port, 5_000)) ? item : null))
     ).filter((item): item is VpnConfig => item != null);
     log(`Xray поднялся на ${ready.length} портах`);
 
@@ -294,6 +363,7 @@ export async function refreshVpnExits(): Promise<number[]> {
     if (generation !== generationAtStart) return []; // менеджер остановили
     state.checks = checks;
     state.checksTotal += checks.length;
+    state.maxConfigs = config.vpnMaxConfigs;
     state.ports = checks.filter((c) => c.ok).map((c) => c.port);
     state.lastError = null;
 

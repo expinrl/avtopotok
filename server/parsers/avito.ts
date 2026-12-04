@@ -10,6 +10,7 @@ import type {
 } from './types';
 import {
   DetailsUnavailableError,
+  RateLimitWaitError,
   fetchText,
   HttpStatusError,
   RobotsDisallowedError,
@@ -771,6 +772,12 @@ export const avitoAdapter: SourceAdapter = {
         ctx.log(`${url}: ${items.length} объявлений`);
       } catch (err) {
         if (err instanceof SourceBlockedError) throw err;
+        // Пауза после 429: адрес отложен, идём к следующему — обход не встаёт на минуты.
+        if (err instanceof RateLimitWaitError) {
+          ctx.log(`${url}: ${err.message}`);
+          errors.push(`${url}: ${err.message}`);
+          continue;
+        }
         errors.push(`${url}: ${errorMessage(err)}`);
       }
     }

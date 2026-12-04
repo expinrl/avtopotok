@@ -54,6 +54,24 @@ export const config = {
   /** Таймаут запроса к площадке через прокси, мс (через прокси ответы идут дольше). */
   proxyRequestTimeoutMs: Number(process.env.PROXY_REQUEST_TIMEOUT_MS ?? 60_000),
 
+  /**
+   * Какие площадки ходят через пул прокси (через запятую). По умолчанию все три:
+   * разные выходы для разных площадок — меньше шансов, что лимиты сложатся на один адрес.
+   * Авто.ру по умолчанию НЕ в списке: его защищает SmartCaptcha, а частые смены IP
+   * дата-центровых выходов её только провоцируют.
+   */
+  proxyForSources: (process.env.PROXY_FOR_SOURCES ?? 'drom,avito')
+    .split(/[\s,;]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+
+  /**
+   * Сколько раз за один адрес разрешено сменить выход после 429, прежде чем ставить
+   * общую паузу для площадки. Каждая смена IP — это новый «чистый» лимит у площадки,
+   * но и подозрительное поведение, поэтому число ограничено.
+   */
+  proxyRotationsOn429: Math.max(0, Math.min(Number(process.env.PROXY_ROTATIONS_ON_429 ?? 2), 10)),
+
   /** Пароль для доступа к веб-интерфейсу и API (HTTP Basic). Если не задан — доступ открыт. */
   appPassword: process.env.APP_PASSWORD ?? null,
 
@@ -82,5 +100,7 @@ export const config = {
   vpnCheckConcurrency: Number(process.env.VPN_CHECK_CONCURRENCY ?? 3),
 
   /** Не загружать картинки, шрифты и видео в браузере (быстрее через медленные прокси). */
-  browserBlockMedia: process.env.BROWSER_BLOCK_MEDIA === 'true',
+  // Картинки и шрифты для разбора объявлений не нужны, а трафик через прокси экономят заметно.
+  // Отключается переменной BROWSER_BLOCK_MEDIA=false, если понадобится снимок страницы.
+  browserBlockMedia: process.env.BROWSER_BLOCK_MEDIA !== 'false',
 };
