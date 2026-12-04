@@ -125,6 +125,13 @@ export class ProxyPool {
     entry.checkedAt = Date.now();
   }
 
+  /** Описание проверки адреса (для журнала: почему выход признан недоступным). */
+  private notes = new Map<string, string>();
+
+  note(url: string): string {
+    return this.notes.get(url) ?? '';
+  }
+
   /** Проверяет недоступные и давно не проверявшиеся прокси; возвращает число смен статуса. */
   async refresh(maxAgeMs = 10 * 60_000): Promise<number> {
     const now = Date.now();
@@ -134,6 +141,7 @@ export class ProxyPool {
       due.map(async (entry) => {
         const was = entry.ok;
         const ok = await this.check(entry.url);
+        this.notes.set(entry.url, ok ? 'туннель до Авито есть' : 'туннель до Авито не встал');
         this.report(entry.url, ok);
         if (ok !== was) changed += 1;
       }),
@@ -153,19 +161,15 @@ function agentFor(proxyUrl: string): ProxyAgent {
   return agent;
 }
 
-/** Жива ли связка «прокси → HTTPS»: проверяем на нейтральном адресе. */
-export async function checkProxy(proxyUrl: string, timeoutMs = 12_000): Promise<boolean> {
-  try {
-    const res = await undiciFetch('https://example.com/', {
-      dispatcher: agentFor(proxyUrl),
-      signal: AbortSignal.timeout(timeoutMs),
-      redirect: 'follow',
-    });
-    await res.arrayBuffer();
-    return res.ok;
-  } catch {
-    return false;
-  }
+/**
+ * Жива ли связка «прокси → Авито». Проверяем тем же способом, каким проверяются VPN-выходы
+ * при подъёме (CONNECT-туннель), а не запросом на посторонний сайт: иначе один и тот же выход
+ * проходил браузерную проверку и одновременно числился «недоступным» в пуле — именно это давало
+ * «рабочих выходов: 6 из 12» и сразу следом «доступно 0 из 6».
+ */
+export async function checkProxy(proxyUrl: string, timeoutMs = 6_000): Promise<boolean> {
+  const result = await probeTunnel(proxyUrl, 'www.avito.ru:443', timeoutMs);
+  return result.ok;
 }
 
 /**
@@ -282,7 +286,16 @@ export async function updateProxyList(urls: string[]): Promise<{ total: number; 
   else pool.setUrls(urls);
   await pool.refresh();
   const result = { total: pool.size, healthy: pool.healthy };
-  log(`доступно ${result.healthy} из ${result.total}`);
+  const failedLocal = pool.snapshot().filter((e) => !e.ok && /127\.0\.0\.1/.test(e.url));
+  log(
+    `доступно ${result.healthy} из ${result.total}` +
+      (failedLocal.length > 0
+        ? `; не отвечают ${failedLocal.length}: ${failedLocal
+            .slice(0, 3)
+            .map((e) => `${e.url.replace('http://', '')} — ${pool?.note(e.url) || 'нет ответа'}`)
+            .join(', ')}`
+        : ''),
+  );
   return result;
 }
 
@@ -292,12 +305,16 @@ export function proxyPoolUrls(): string[] {
 }
 
 /** Состояние пула для интерфейса. */
-export function proxyPoolStatus(): { total: number; healthy: number; proxies: { url: string; ok: boolean }[] } {
+export function proxyPoolStatus(): {
+  total: number;
+  healthy: number;
+  proxies: { url: string; ok: boolean; note: string }[];
+} {
   if (!pool) return { total: 0, healthy: 0, proxies: [] };
   return {
     total: pool.size,
     healthy: pool.healthy,
-    proxies: pool.snapshot().map((e) => ({ url: mask(e.url), ok: e.ok })),
+    proxies: pool.snapshot().map((e) => ({ url: mask(e.url), ok: e.ok, note: pool?.note(e.url) ?? '' })),
   };
 }
 

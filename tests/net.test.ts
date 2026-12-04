@@ -151,3 +151,21 @@ describe('probeTunnel', () => {
     expect(result.ms).toBeLessThan(2_000);
   });
 });
+
+describe('проверка пула и VPN-выходов', () => {
+  it('судят одинаково: пул признаёт выход живым, если туннель до Авито встаёт', async () => {
+    // Раньше пул проверял запросом на example.com, а VPN-цикл — туннелем до Авито:
+    // один и тот же выход был «рабочим» в журнале VPN и «недоступным» в пуле.
+    const server = createServer();
+    server.on('connect', (req, socket) =>
+      socket.end(req.url?.startsWith('www.avito.ru') ? 'HTTP/1.1 200 Connection Established\r\n\r\n' : 'HTTP/1.1 403 Forbidden\r\n\r\n'),
+    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const pool = new ProxyPool([url]);
+    await pool.refresh();
+    expect(pool.healthy).toBe(1);
+    expect(pool.note(url)).toBe('туннель до Авито есть');
+    server.close();
+  });
+});

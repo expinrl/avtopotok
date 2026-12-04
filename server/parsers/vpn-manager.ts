@@ -8,6 +8,7 @@ import { Socket } from 'node:net';
 import path from 'node:path';
 import { config, rootDir } from '../config';
 import { isRunning } from './registry';
+import { pushLog } from './logs';
 import { probeTunnel } from './net';
 import { parseSubscriptionStats, type SubscriptionStats, type VpnConfig } from './vpn-configs';
 
@@ -93,6 +94,15 @@ let generation = 0;
 
 function log(message: string): void {
   console.log(`[vpn] ${message}`);
+}
+
+/**
+ * Запись, которую видно и в консоли, и в журнале площадки в интерфейсе: про выходы спрашивают
+ * именно там, а `docker logs` без копии в журнал выглядел противоречиво («6 рабочих» и «0 из 6»).
+ */
+function logSource(message: string): void {
+  log(message);
+  pushLog('vpn', message);
 }
 
 /** Каталог с бинарником Xray (`XRAY_PATH` или `<проект>/vendor/xray/xray`). */
@@ -442,7 +452,8 @@ export async function refreshVpnExits(): Promise<number[]> {
       return result;
     });
 
-    // Живые, но не проверенные браузером: помечаем как рабочие с честной пометкой в журнале.
+    // Живые, но не проверенные браузером: в пул они идут, но в журнале честно помечены —
+    // «годен» значит «браузер открыл Авито», а не «мы не смотрели».
     checks.push(
       ...unverified.map((item) => ({
         name: item.name,
@@ -461,6 +472,26 @@ export async function refreshVpnExits(): Promise<number[]> {
     state.maxConfigs = config.vpnMaxConfigs;
     state.ports = checks.filter((c) => c.ok).map((c) => c.port);
     state.lastError = null;
+
+    // Итог в журнал источника: что именно проверяли и чем закончилось по каждому выходу.
+    // «Рабочий» = браузер открыл Авито (карточки). «Туннель есть» — до площадки дошли, но карточек нет.
+    const verified = checks.filter((c) => !c.note.startsWith('туннель есть, браузером'));
+    const opened = verified.filter((c) => c.ok);
+    const browserFailed = verified.filter((c) => !c.ok);
+    for (const line of [
+      `Проверка выходов: серверов в подписках ${state.configsInSubscriptions}, поднялось ${ready.length}, туннель встал у ${alive.length}`,
+      `  браузером проверено ${verified.length}: Авито открылся у ${opened.length}` +
+        (browserFailed.length > 0
+          ? `; не открылся у ${browserFailed.length}: ${browserFailed
+              .slice(0, 4)
+              .map((c) => `${c.name} (${c.note.slice(0, 70)})`)
+              .join('; ')}`
+          : ''),
+      `  в пул без браузерной проверки: ${unverified.length} (туннель есть, карточки не смотрели)`,
+      `  рабочих выходов в пуле: ${state.ports.length}`,
+    ]) {
+      if (line) logSource(line);
+    }
 
     // Гасим те, что не прошли проверку, — чтобы не держать десятки процессов.
     for (const item of configs) {

@@ -176,6 +176,18 @@ export function Sources() {
           </strong>
           {sources.data.proxy.healthy === 0 && ' — пока ни один не отвечает, запросы идут напрямую'}
           .
+          {sources.data.proxy.proxies.some((p) => !p.ok && p.note) && (
+            <>
+              {' '}
+              Проверка — туннель до Авито; не отвечают:{' '}
+              {sources.data.proxy.proxies
+                .filter((p) => !p.ok && p.note)
+                .slice(0, 4)
+                .map((p) => `${p.url.replace(/^https?:\/\//, '')} (${p.note})`)
+                .join(', ')}
+              .
+            </>
+          )}
           {sources.data.proxySources && sources.data.proxySources.length > 0 && (
             <>
               {' '}Через пул ходят: {sources.data.proxySources.map((id) => SOURCE_TITLE[id] ?? id).join(', ')}.
