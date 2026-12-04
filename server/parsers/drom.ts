@@ -13,6 +13,7 @@ import {
 } from './http';
 import { getKnownListingUrls } from '../db/repo';
 import { loadMakeCatalog } from './catalog';
+import { dromMakeSlug, DEFAULT_BRANDS } from './brands';
 import { cleanText, extractJsonLd, loadHtml, pickLargestFromSrcset, textWithBreaks } from './html';
 import {
   normalizeBodyType,
@@ -34,15 +35,6 @@ import {
 
 const BASE = 'https://auto.drom.ru';
 
-/** Популярные марки (slug'и Дрома). */
-export const DROM_BRANDS = [
-  'toyota', 'kia', 'hyundai', 'volkswagen', 'lada', 'renault', 'nissan', 'skoda', 'ford', 'mazda',
-  'bmw', 'mercedes-benz', 'audi', 'chevrolet', 'mitsubishi', 'honda', 'geely', 'chery', 'haval', 'omoda',
-  'changan', 'lifan', 'ssang_yong', 'lexus', 'infiniti', 'land_rover', 'volvo', 'peugeot', 'citroen', 'opel',
-  'suzuki', 'subaru', 'jeep', 'great_wall', 'daewoo', 'uaz', 'gaz', 'moscvitch', 'tesla', 'genesis',
-  'porsche', 'mini', 'seat', 'datsun', 'jaguar', 'byd', 'zeekr', 'tank', 'voyah', 'gac',
-  'dongfeng', 'faw', 'jac', 'baic', 'belgee', 'jetour', 'kaiyi', 'cheryexeed',
-];
 
 interface LdCar {
   url: string;
@@ -355,7 +347,7 @@ function selectBrands(cfg: SourceConfig, advance: boolean): string[] {
       ? catalog
       : configured.filter((b) => b && b !== 'all').length > 0
         ? configured.filter((b) => b && b !== 'all')
-        : DROM_BRANDS;
+        : DEFAULT_BRANDS;
   const limit = Number(cfg.maxBrandsPerRun ?? 0);
   // Курсор хранится в конфигурации источника, поэтому ротация переживает перезапуск сервера.
   const saved = Number(cfg.brandCursor ?? 0);
@@ -471,7 +463,7 @@ export function buildSearchUrlGroups(cfg: SourceConfig, advance = false): string
   const pages = Math.min(Math.max(Number(cfg.pages ?? 2), 1), 10);
   const groups: string[][] = [];
   for (const brand of brands) {
-    const slug = String(brand).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const slug = dromMakeSlug(String(brand));
     if (!slug) continue;
     groups.push(paginate(slug, 1, pages));
   }
@@ -510,7 +502,7 @@ export const dromAdapter: SourceAdapter = {
     rateWindowMinutes: 10,
     cooldownMinutes: 60,
     staleHours: 72,
-    brands: DROM_BRANDS,
+    brands: DEFAULT_BRANDS,
     pages: 10,
   },
 

@@ -276,8 +276,6 @@ function SourceCard({
   const stats = source.lastStats;
   const brands = strList(source.config, 'brands');
   const cities = strList(source.config, 'cities');
-  const hasMode = typeof source.config.mode === 'string';
-  const mode = str(source.config, 'mode');
   const hasModels = typeof source.config.modelsPerRun === 'number';
   const pacing = source.config.pacing as { spacingMs?: number; cooldownMs?: number } | undefined;
 
@@ -394,30 +392,13 @@ function SourceCard({
             Источник включён
           </label>
 
-          {hasMode && (
-            <label className="block">
-              <span className="label">Режим сбора</span>
-              <select className="input" value={mode} onChange={(e) => onPatch({ mode: e.target.value })}>
-                <option value="apify">Через актор Apify (нужен APIFY_TOKEN)</option>
-                <option value="direct">Прямой парсер (нужен российский прокси)</option>
-              </select>
-            </label>
-          )}
-
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <NumberSetting label="Интервал, мин" value={source.intervalMinutes} min={1} onCommit={(v) => onPatch({ intervalMinutes: v })} />
-            {mode === 'apify' ? (
-              <NumberSetting label="Объявлений на марку" value={num(source.config, 'maxItemsPerRun', 100)} min={1} max={1000} onCommit={(v) => onPatch({ maxItemsPerRun: v })} />
-            ) : (
-              <NumberSetting label="Страниц за запуск" value={num(source.config, 'pages', 1)} min={1} max={10} onCommit={(v) => onPatch({ pages: v })} />
-            )}
-            {mode !== 'apify' && (
-              <NumberSetting label="Деталей за запуск" value={num(source.config, 'maxDetailsPerRun', 0)} min={0} max={2000} onCommit={(v) => onPatch({ maxDetailsPerRun: v })} />
-            )}
+            <NumberSetting label="Страниц за запуск" value={num(source.config, 'pages', 1)} min={1} max={10} onCommit={(v) => onPatch({ pages: v })} />
+            <NumberSetting label="Объявлений за запуск (0 — все)" value={num(source.config, 'maxItemsPerRun', 100)} min={0} max={1000} onCommit={(v) => onPatch({ maxItemsPerRun: v })} />
+            <NumberSetting label="Деталей за запуск" value={num(source.config, 'maxDetailsPerRun', 0)} min={0} max={2000} onCommit={(v) => onPatch({ maxDetailsPerRun: v })} />
             <NumberSetting label="Марок за запуск (0 — все)" value={num(source.config, 'maxBrandsPerRun', 0)} min={0} max={500} onCommit={(v) => onPatch({ maxBrandsPerRun: v })} />
-            {mode !== 'apify' && (
-              <NumberSetting label="Пауза между запросами, мс" value={num(source.config, 'requestDelayMs', 2500)} min={500} max={300000} step={1000} onCommit={(v) => onPatch({ requestDelayMs: v })} />
-            )}
+            <NumberSetting label="Пауза между запросами, мс" value={num(source.config, 'requestDelayMs', 2500)} min={500} max={300000} step={1000} onCommit={(v) => onPatch({ requestDelayMs: v })} />
             {hasModels && (
               <>
                 <NumberSetting label="Моделей за запуск" value={num(source.config, 'modelsPerRun', 0)} min={0} max={500} onCommit={(v) => onPatch({ modelsPerRun: v })} />
@@ -426,27 +407,15 @@ function SourceCard({
             )}
           </div>
 
-          {mode === 'apify' ? (
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                checked={bool(source.config, 'includeDetails', true)}
-                onChange={(e) => onPatch({ includeDetails: e.target.checked })}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-              />
-              Полные данные объявлений (описание, фото, владельцы, продавец) — дороже
-            </label>
-          ) : (
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                checked={bool(source.config, 'fetchDetails', false)}
-                onChange={(e) => onPatch({ fetchDetails: e.target.checked })}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-              />
-              Загружать страницы объявлений (описание, характеристики, отчёт)
-            </label>
-          )}
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={bool(source.config, 'fetchDetails', false)}
+              onChange={(e) => onPatch({ fetchDetails: e.target.checked })}
+              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            Загружать страницы объявлений (описание, характеристики, отчёт)
+          </label>
 
           {brands.length > 0 && (
             <div>

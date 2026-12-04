@@ -1,5 +1,4 @@
 import type { CheerioAPI } from 'cheerio';
-import { config } from '../config';
 import type {
   DetailContext,
   ParseContext,
@@ -13,7 +12,7 @@ import { DetailsUnavailableError, fetchText, RobotsDisallowedError, SourceBlocke
 import { parseAutoRuDetail } from './autoru-detail';
 import { loadMakeCatalog, parseMakeCatalog, saveMakeCatalog } from './catalog';
 import { browserAvailable } from './browser';
-import { AUTORU_ACTOR, AUTORU_BRANDS, AUTORU_CITIES, apifyAutoru, fetchViaApify, probeViaApify } from './apify';
+import { autoruMakeSlug, AUTORU_CITIES, DEFAULT_BRANDS } from './brands';
 import {
   absoluteUrl,
   cleanText,
@@ -44,50 +43,26 @@ import {
 const BASE = 'https://auto.ru';
 
 /**
- * У адаптера два режима:
- *  • mode = 'apify' (по умолчанию) — объявления собирает актор Apify, сюда приходят
- *    готовые структурированные записи. Нужен APIFY_TOKEN.
- *  • mode = 'direct' — собственный разбор вёрстки списков Авто.ру. Проверен на снимке
- *    страницы списка 2026 года (tests/fixtures/autoru-search.html). Авто.ру отвечает
- *    SmartCaptcha на запросы с зарубежных и дата-центровых IP, поэтому нужен российский
- *    прокси (HTTPS_PROXY). Страницы объявлений в этом режиме не разбираются.
+ * Собственный разбор вёрстки списков Авто.ру. Проверен на снимке страницы списка 2026 года
+ * (tests/fixtures/autoru-search.html). Авто.ру отвечает SmartCaptcha на запросы с зарубежных
+ * и дата-центровых IP: страница открывается в браузере (Chromium), который сам нажимает
+ * чекбокс капчи, и через российский прокси. Страницы объявлений в этом режиме не разбираются.
  */
-function isApifyMode(cfg: SourceConfig): boolean {
-  return String(cfg.mode ?? 'apify') === 'apify';
-}
 
 const BROWSER_REQUIRED =
-  'Для прямого режима нужен браузер: выполните `npx playwright install chromium` и перезапустите сервер';
+  'Для сбора нужен браузер: выполните `npx playwright install chromium` и перезапустите сервер';
 
 async function requireBrowser(): Promise<void> {
   if (!(await browserAvailable())) throw new SourceBlockedError(BROWSER_REQUIRED);
 }
 
-function availability(cfg: SourceConfig): SourceAvailability {
-  if (!isApifyMode(cfg)) {
-    return {
-      ok: true,
-      reason: null,
-      hint: 'Прямой режим: страница открывается в браузере (Chromium), чекбокс SmartCaptcha нажимается автоматически. Собственный парсер разбирает вёрстку списков; страницы объявлений не открываются, pagination запрещён robots.txt — только первая страница по марке и городу.',
-    };
-  }
-  if (!config.apifyToken) {
-    return {
-      ok: false,
-      reason: 'Не задан APIFY_TOKEN: добавьте токен Apify в .env и перезапустите сервер',
-      hint: `Режим Apify: объявления собирает актор ${AUTORU_ACTOR} (около $0.0045 за объявление на Free-плане Apify). Прямой режим (mode=direct) работает без Apify: браузер Chromium, первая страница по каждой марке.`,
-    };
-  }
-  return { ok: true, reason: null, hint: apifyAutoru.costHint(cfg) };
+function availability(_cfg: SourceConfig): SourceAvailability {
+  return {
+    ok: true,
+    reason: null,
+    hint: 'Страница открывается в браузере (Chromium), чекбокс SmartCaptcha нажимается автоматически. Собственный парсер разбирает вёрстку списков; страницы объявлений не открываются, пагинация запрещена robots.txt — только первая страница по марке и городу.',
+  };
 }
-
-/** Slug'и марок в адресах Авто.ру, отличающиеся от используемых у нас. */
-const DIRECT_MAKE_SLUGS: Record<string, string> = {
-  lada: 'vaz',
-  'mercedes-benz': 'mercedes',
-  moscvitch: 'moskvitch',
-  cheryexeed: 'exeed',
-};
 
 /** Курсор ротации марок в прямом режиме (берётся из конфигурации при первом использовании). */
 let brandCursor: number | null = null;
@@ -113,7 +88,7 @@ export function brandList(cfg: SourceConfig): string[] {
   if (raw.includes('all') || configured.length === 0) {
     const catalog = loadMakeCatalog('autoru').map((m) => m.slug);
     if (catalog.length > 0) return catalog;
-    return AUTORU_BRANDS;
+    return DEFAULT_BRANDS;
   }
   return configured;
 }
@@ -124,7 +99,7 @@ export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
     .map((c) => String(c).replace(/[^a-z0-9_-]/gi, '').toLowerCase())
     .filter(Boolean);
   if (brands.length === 0 || cities.length === 0) return [];
-  const slug = (brand: string) => DIRECT_MAKE_SLUGS[brand] ?? brand.replace(/[^a-z0-9_-]/gi, '');
+  const slug = (brand: string) => autoruMakeSlug(brand);
   // С осени 2026 года адрес марки — `/cars/<марка>/used/` (раньше было `/cars/used/<марка>/`).
   const url = (city: string, brand: string) => `${BASE}/${city}/cars/${slug(brand)}/used/`;
 
@@ -450,9 +425,9 @@ export const autoruAdapter: SourceAdapter = {
   id: 'autoru',
   name: 'Авто.ру',
   siteUrl: BASE,
-  note: 'Авто.ру закрыт SmartCaptcha для автоматизированных запросов. По умолчанию объявления собирает актор Apify; собственный парсер (режим direct) разбирает вёрстку списков, страница открывается в браузере.',
+  note: 'Авто.ру закрыт SmartCaptcha для автоматизированных запросов. Собственный парсер разбирает вёрстку списков, страница открывается в браузере (Chromium) через российский прокси.',
   defaultConfig: {
-    // Включается после добавления APIFY_TOKEN (или прокси для прямого режима).
+    // Включается, когда есть рабочий российский прокси (HTTPS_PROXY_LIST или VPN-выходы).
     enabled: false,
     intervalMinutes: 1440,
     fetchDetails: false,
@@ -460,19 +435,15 @@ export const autoruAdapter: SourceAdapter = {
     staleHours: 72,
     region: 'rossiya',
     pages: 1,
-    mode: 'apify',
-    actor: AUTORU_ACTOR,
-    brands: AUTORU_BRANDS,
+    brands: DEFAULT_BRANDS,
     cities: AUTORU_CITIES,
     maxBrandsPerRun: 1,
     maxItemsPerRun: 50,
-    includeDetails: true,
   },
 
   availability,
 
   async probe(cfg): Promise<ProbeResult> {
-    if (isApifyMode(cfg)) return probeViaApify(apifyAutoru, cfg);
     const url = buildSearchUrls(cfg, false)[0];
     if (!url) return { ok: false, status: 'error', message: 'Не заданы марки или города' };
     try {
@@ -491,10 +462,6 @@ export const autoruAdapter: SourceAdapter = {
   },
 
   async fetchListings(ctx: ParseContext) {
-    if (isApifyMode(ctx.config)) {
-      const output = await fetchViaApify(apifyAutoru, ctx);
-      return { ...output, skipDetails: true };
-    }
     await requireBrowser();
     const wantsCatalog = shouldUseCatalog(ctx.config);
     if (wantsCatalog) {
