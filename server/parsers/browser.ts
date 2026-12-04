@@ -195,6 +195,19 @@ async function scrollThrough(page: Page): Promise<void> {
   await page.waitForTimeout(500);
 }
 
+/**
+ * Ошибка выхода, а не площадки: прокси закрыл соединение или молчит. Такой адрес бесполезно
+ * перебирать дальше — его надо исключить на несколько минут, иначе каждый запрос снова и снова
+ * тратит по 30–45 секунд на то же мёртвое соединение.
+ */
+/** Сеть не дошла до площадки (обрыв/таймаут соединения), а не отказ площадки. */
+export function isNetworkFailure(err: unknown): boolean {
+  const message = (err as Error)?.message ?? String(err);
+  return /ERR_CONNECTION_(CLOSED|RESET|REFUSED|ABORTED|FAILED)|ERR_TIMED_OUT|ERR_PROXY|ERR_TUNNEL|ERR_EMPTY_RESPONSE|ERR_NAME_NOT_RESOLVED|Target closed/i.test(
+    message,
+  );
+}
+
 export async function browserFetch(url: string, opts: BrowserFetchOptions = {}): Promise<BrowserFetchResult> {
   const proxy = opts.proxy ?? null;
   let context: BrowserContext;

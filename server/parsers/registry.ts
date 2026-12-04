@@ -8,6 +8,7 @@ import { demoAdapter } from './demo';
 import { DetailsUnavailableError, SourceBlockedError, errorMessage, getRateLimitState, setRateLimitState } from './http';
 import {
   finishRun,
+  countListingsNeedingDetails,
   getListingsNeedingDetails,
   getSourceCounts,
   getSourceState,
@@ -126,6 +127,64 @@ function clampNumber(key: string, value: number): number {
     default:
       return value;
   }
+}
+
+/**
+ * Догоняет сохранённую конфигурацию до новых значений по умолчанию.
+ *
+ * Нормы вроде `maxDetailsPerRun` когда-то были 20, и это значение уже лежит в базе у каждого
+ * источника: просто поменять defaultConfig мало — старые установки продолжат добирать по 20
+ * деталей за запуск. Здесь поле поднимается до нового значения, только если пользователь его
+ * не менял сам (оно равно старому значению по умолчанию).
+ */
+/** Было 20 деталей за запуск — станет 100 у Авито и 60 у Дрома. */
+const DEFAULTS_RAISED: Record<string, Record<string, { from: unknown; to: unknown }>> = {
+  avito: { maxDetailsPerRun: { from: 20, to: 100 } },
+  drom: { maxDetailsPerRun: { from: 20, to: 60 } },
+};
+
+function applyRaisedDefaults(adapter: SourceAdapter, saved: SourceConfig): boolean {
+  let changed = false;
+  for (const [key, move] of Object.entries(DEFAULTS_RAISED[adapter.id] ?? {})) {
+    if (!(key in adapter.defaultConfig)) continue;
+    if (JSON.stringify(saved[key]) !== JSON.stringify(move.from)) continue;
+    saved[key] = move.to;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Приводит сохранённую конфигурацию к текущим умолчаниям; возвращает true, если что-то поменялось.
+ * Меняется только то, что пользователь не трогал (значение совпадает со старым умолчанием).
+ */
+export function upgradeSourceConfig(id: SourceId): boolean {
+  const adapter = ADAPTERS.get(id);
+  if (!adapter) return false;
+  const state = getSourceState(id);
+  if (!state) return false;
+  let saved: SourceConfig;
+  try {
+    saved = JSON.parse(state.config) as SourceConfig;
+  } catch {
+    return false;
+  }
+  if (!applyRaisedDefaults(adapter, saved)) return false;
+  saveSourceState(id, saved);
+  return true;
+}
+
+/** Прогоняет обновление умолчаний по всем источникам; возвращает те, где что-то поменялось. */
+export function upgradeSourceConfigs(): string[] {
+  const changed: string[] = [];
+  for (const adapter of ADAPTERS.values()) {
+    try {
+      if (upgradeSourceConfig(adapter.id)) changed.push(adapter.id);
+    } catch {
+      // Битый конфиг в базе не должен мешать старту сервера.
+    }
+  }
+  return changed;
 }
 
 function sanitizeConfig(adapter: SourceAdapter, current: SourceConfig, patch: Record<string, unknown>): SourceConfig {
@@ -387,7 +446,15 @@ export async function runSource(
       cfg.maxDetailsPerRun > 0
     ) {
       const pending = getListingsNeedingDetails(id, cfg.maxDetailsPerRun);
-      pushLog(id, `Загрузка деталей: ${pending.length} объявлений`);
+      const withoutDetails = countListingsNeedingDetails(id);
+      pushLog(
+        id,
+        `Загрузка деталей: ${pending.length} объявлений` +
+          (withoutDetails > pending.length
+            ? `; ещё ${withoutDetails - pending.length} без деталей останутся на следующий запуск ` +
+              `(норма за запуск — ${cfg.maxDetailsPerRun}, меняется в настройках карточки)`
+            : ''),
+      );
       let rateLimited = 0;
       for (let i = 0; i < pending.length; i++) {
         const item = pending[i];

@@ -45,7 +45,11 @@ export interface VpnState {
   browserChecks: number;
   /** Сколько выходов прошли быстрый тест туннеля в последнем цикле. */
   tunnels: number;
-  /** По каждой подписке: строк, кандидатов, разобрано, что отброшено. */
+  /**
+   * По каждой подписке: строк, кандидатов, разобрано, что отброшено — и главное,
+   * сколько из этого файла реально проверено и сколько выходов работает.
+   * В интерфейсе под именем файла показываем «найдено / рабочие».
+   */
   subscriptionsInfo: {
     url: string;
     ok: boolean;
@@ -54,6 +58,10 @@ export interface VpnState {
     lines: number;
     candidates: number;
     parsed: number;
+    /** Сколько выходов из этого файла попали в цикл проверки (до лимита VPN_MAX_CONFIGS). */
+    checked: number;
+    /** Сколько из них признаны рабочими в последнем цикле. */
+    working: number;
     skipped: Record<string, number>;
     samples: string[];
   }[];
@@ -84,6 +92,26 @@ const state: VpnState = {
   subscriptionsInfo: [],
 };
 
+/** Какой файл подписки дал конфиг: по этому ключу результат проверки раскладывается по файлам. */
+const fileOf = new Map<string, string>();
+
+/**
+ * Раскладывает итог проверки по файлам подписок: под именем файла в интерфейсе должно быть
+ * «найдено / рабочие», а не общий список причин отказа.
+ */
+function tallyByFile(): void {
+  for (const info of state.subscriptionsInfo) {
+    info.working = 0;
+  }
+  const byUrl = new Map(state.subscriptionsInfo.map((info) => [info.url, info]));
+  for (const check of state.checks) {
+    if (!check.ok) continue;
+    const url = fileOf.get(check.name);
+    const info = url ? byUrl.get(url) : undefined;
+    if (info) info.working++;
+  }
+}
+
 const children = new Map<number, ChildProcess>();
 let timer: NodeJS.Timeout | null = null;
 let stopped = true;
@@ -101,7 +129,7 @@ function log(message: string): void {
  * именно там, а `docker logs` без копии в журнал выглядел противоречиво («6 рабочих» и «0 из 6»).
  */
 function logSource(message: string): void {
-  log(message);
+  // pushLog сам печатает строку в консоль — отдельный log() давал каждую строку дважды.
   pushLog('vpn', message);
 }
 
@@ -204,23 +232,35 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
         lines: 0,
         candidates: 0,
         parsed: 0,
+        checked: 0,
+        working: 0,
         skipped: {},
         samples: [],
       });
       continue;
     }
     const stats: SubscriptionStats = parseSubscriptionStats(text);
-    log(
-      `подписка ${new URL(url).pathname.split('/').pop() ?? url}: строк ${stats.lines}, ` +
-        `похожих на конфиг ${stats.candidates}, разобрано ${stats.parsed}`,
-    );
-    for (const [reason, count] of Object.entries(stats.skipped)) log(`  отброшено (${reason}): ${count}`);
-    for (const sample of stats.samples) log(`  пример: ${sample}`);
+    const before = configs.length;
     for (const item of stats.configs) {
       if (seen.has(item.name)) continue;
       seen.add(item.name);
       configs.push(item);
+      fileOf.set(item.name, url);
     }
+    // Файл может быть больше лимита на цикл: тогда проверятся не все выходы из него,
+    // и это должно быть видно именно у файла, а не только в общей строке.
+    const fromFile = configs.length - before;
+    const room = Math.max(0, config.vpnMaxConfigs - before);
+    const checked = Math.min(fromFile, room);
+    log(
+      `подписка ${new URL(url).pathname.split('/').pop() ?? url}: строк ${stats.lines}, ` +
+        `похожих на конфиг ${stats.candidates}, разобрано ${stats.parsed}, ` +
+        `в проверку ${checked}${checked < fromFile ? ` из ${fromFile} (лимит VPN_MAX_CONFIGS)` : ''}`,
+    );
+    if (checked < fromFile) {
+      log(`  за цикл проверяем только ${checked} выходов: поднимите VPN_MAX_CONFIGS, если нужно больше`);
+    }
+    for (const sample of stats.samples) log(`  пример: ${sample}`);
     info.push({
       url,
       ok: true,
@@ -229,6 +269,8 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
       lines: stats.lines,
       candidates: stats.candidates,
       parsed: stats.parsed,
+      checked,
+      working: 0,
       skipped: stats.skipped,
       samples: stats.samples,
     });
@@ -472,21 +514,34 @@ export async function refreshVpnExits(): Promise<number[]> {
     state.maxConfigs = config.vpnMaxConfigs;
     state.ports = checks.filter((c) => c.ok).map((c) => c.port);
     state.lastError = null;
+    tallyByFile();
 
     // Итог в журнал источника: что именно проверяли и чем закончилось по каждому выходу.
     // «Рабочий» = браузер открыл Авито (карточки). «Туннель есть» — до площадки дошли, но карточек нет.
     const verified = checks.filter((c) => !c.note.startsWith('туннель есть, браузером'));
     const opened = verified.filter((c) => c.ok);
     const browserFailed = verified.filter((c) => !c.ok);
+    for (const info of state.subscriptionsInfo) {
+      if (!info.ok) continue;
+      const name = info.url.split('/').pop() ?? info.url;
+      logSource(
+        `  ${name}: найдено ${info.parsed}, в проверке ${info.checked}, рабочих ${info.working}` +
+          (info.checked === 0 && config.vpnMaxConfigs < state.configsInSubscriptions
+            ? ' — файл не попал в цикл: лимит VPN_MAX_CONFIGS'
+            : ''),
+      );
+    }
     for (const line of [
       `Проверка выходов: серверов в подписках ${state.configsInSubscriptions}, поднялось ${ready.length}, туннель встал у ${alive.length}`,
-      `  браузером проверено ${verified.length}: Авито открылся у ${opened.length}` +
-        (browserFailed.length > 0
-          ? `; не открылся у ${browserFailed.length}: ${browserFailed
-              .slice(0, 4)
-              .map((c) => `${c.name} (${c.note.slice(0, 70)})`)
-              .join('; ')}`
-          : ''),
+      verified.length > 0
+        ? `  браузером проверено ${verified.length}: Авито открылся у ${opened.length}` +
+          (browserFailed.length > 0
+            ? `; не открылся у ${browserFailed.length}: ${browserFailed
+                .slice(0, 4)
+                .map((c) => `${c.name} (${c.note.slice(0, 70)})`)
+                .join('; ')}`
+            : '')
+        : `  браузером не проверяли (VPN_BROWSER_CHECKS=0): выходы приняты по туннелю до Авито`,
       `  в пул без браузерной проверки: ${unverified.length} (туннель есть, карточки не смотрели)`,
       `  рабочих выходов в пуле: ${state.ports.length}`,
     ]) {

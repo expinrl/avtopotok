@@ -1,12 +1,16 @@
 import { createApp } from './app';
 import { config } from './config';
 import { getDb } from './db';
-import { startScheduler, stopScheduler } from './parsers/registry';
+import { startScheduler, stopScheduler, upgradeSourceConfigs } from './parsers/registry';
 import { initProxyPool, stopProxyPool, updateProxyList } from './parsers/net';
 import { closeBrowser } from './parsers/browser';
 import { onVpnRefreshed, startVpnManager, stopVpnManager } from './parsers/vpn-manager';
 
 getDb();
+// Старые значения по умолчанию (например, «20 деталей за запуск») догоняем до новых:
+// иначе установка продолжает работать по нормам, которые уже изменились в коде.
+const upgraded = upgradeSourceConfigs();
+if (upgraded.length > 0) console.log(`Настройки источников обновлены до новых умолчаний: ${upgraded.join(', ')}`);
 await initProxyPool();
 
 // Бесплатные российские выходы (igareck/vpn-configs-for-russia): менеджер сам скачивает подписки,

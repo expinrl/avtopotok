@@ -1,7 +1,7 @@
 import { config } from '../config';
 import { robots, RobotsDisallowedError } from './robots';
 import { pickProxy, reportProxy, siteFetch, siteTimeoutMs, type HttpResponse } from './net';
-import { browserAvailable, browserFetch, isProxyBlocked, markProxyBlocked } from './browser';
+import { browserAvailable, browserFetch, isNetworkFailure, isProxyBlocked, markProxyBlocked } from './browser';
 
 export { RobotsDisallowedError };
 
@@ -265,6 +265,11 @@ export function detectBlock(status: number, text: string): string | null {
   if (status === 403 || status === 429 || status === 503) {
     return `Доступ ограничен площадкой (HTTP ${status})`;
   }
+  if (status === 502) {
+    // 502 отдаёт наш же Xray, когда сервер выхода не отвечает: это сломанный выход,
+    // а не ответ Авито — такой адрес надо менять, а не ждать паузу.
+    return `Выход не отвечает (HTTP 502)`;
+  }
   const head = text.slice(0, 10000).toLowerCase();
   for (const marker of BLOCK_MARKERS) {
     if (head.includes(marker)) return `Антибот-защита площадки: «${marker}»`;
@@ -392,7 +397,12 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
     } catch (err) {
       if (err instanceof HttpStatusError) throw err;
       opts.log?.(`Сбой сети${proxy ? ` через прокси ${proxy.replace(/^https?:\/\//, '')}` : ''}: ${errorMessage(err)}`);
-      if (proxy) reportProxy(proxy, false);
+      if (proxy) {
+        reportProxy(proxy, false);
+        // Обрыв соединения — это мёртвый выход, а не каприз площадки: на минуту исключаем его,
+        // чтобы следующие попытки шли через другой адрес, а не тратили 30–45 с на тот же труп.
+        if (isNetworkFailure(err)) markProxyBlocked(proxy, 10);
+      }
       networkFailures++;
       lastError = err;
     }

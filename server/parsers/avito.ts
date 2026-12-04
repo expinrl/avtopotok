@@ -709,7 +709,9 @@ export const avitoAdapter: SourceAdapter = {
     enabled: false,
     intervalMinutes: 1440,
     fetchDetails: true,
-    maxDetailsPerRun: 20,
+    // Карточка стоит один запрос в браузере через прокси (десятки секунд), поэтому берём
+    // пачкой, а не по 20: иначе 100 объявлений за запуск догонялись бы пятью запусками.
+    maxDetailsPerRun: 100,
     staleHours: 72,
     region: 'all',
     pages: 1,

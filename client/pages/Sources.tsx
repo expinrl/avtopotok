@@ -364,39 +364,37 @@ function VpnPanel({ state }: { state: VpnState }) {
         остальные живые идут в пул без проверки.
       </p>
       {state.subscriptionsInfo.length > 0 && (
-        <details className="mt-2 text-xs text-slate-600">
-          <summary className="cursor-pointer">Что в подписках и что отброшено</summary>
-          <ul className="mt-1 space-y-1">
-            {state.subscriptionsInfo.map((info) => (
-              <li key={info.url} className="rounded-lg bg-slate-50 px-2 py-1.5">
-                <div className="font-medium text-slate-700">
-                  {info.url.split('/').pop()}
-                  {info.ok ? '' : ` — ошибка: ${info.error}`}
-                </div>
-                {info.ok && (
-                  <>
-                    <div>
-                      строк: {info.lines} · похожи на конфиг: {info.candidates} · разобрано: {info.parsed}
-                      {info.bytes > 0 && ` · ${Math.round(info.bytes / 1024)} КБ`}
-                    </div>
-                    {Object.keys(info.skipped).length > 0 && (
-                      <div className="text-amber-700">
-                        отброшено:{' '}
-                        {Object.entries(info.skipped)
-                          .map(([reason, count]) => `${reason} — ${count}`)
-                          .join('; ')}
-                      </div>
+        <ul className="mt-2 space-y-1 text-xs">
+          {state.subscriptionsInfo.map((info) => {
+            const name = info.url.split('/').pop() ?? info.url;
+            return (
+              <li key={info.url} className="flex flex-wrap items-baseline gap-x-3 rounded-lg bg-slate-50 px-2 py-1.5">
+                <span className="font-medium text-slate-700">{name}</span>
+                {info.ok ? (
+                  <span className="text-slate-500">
+                    найдено: <strong className="text-slate-700">{info.parsed}</strong> · рабочих:{' '}
+                    <strong className={info.working > 0 ? 'text-emerald-700' : 'text-rose-600'}>{info.working}</strong>
+                    {info.checked < info.parsed && (
+                      <span className="text-slate-400"> (в проверке {info.checked})</span>
                     )}
-                    {info.samples.length > 0 && (
-                      <div className="text-slate-500">пример: {info.samples[0]}</div>
-                    )}
-                  </>
+                  </span>
+                ) : (
+                  <span className="text-rose-600">не скачался: {info.error}</span>
                 )}
               </li>
-            ))}
-          </ul>
-        </details>
+            );
+          })}
+        </ul>
       )}
+      {!state.running && state.subscriptionsInfo.length > 0 && state.subscriptionsInfo.some((i) => i.ok) &&
+        state.subscriptionsInfo.every((i) => i.checked > 0 || i.working > 0) &&
+        state.subscriptionsInfo.reduce((sum, i) => sum + i.checked, 0) <
+          state.subscriptionsInfo.reduce((sum, i) => sum + i.parsed, 0) && (
+          <p className="mt-1 text-xs text-amber-700">
+            Часть файлов не попала в цикл из-за лимита <code>VPN_MAX_CONFIGS</code> — увеличьте его,
+            чтобы проверять все конфиги.
+          </p>
+        )}
       {state.lastError && <p className="mt-1 text-rose-600">Ошибка: {state.lastError}</p>}
       <p className="mt-1 text-xs text-slate-500">
         Последняя проверка: {state.lastRunAt ? formatDateTime(new Date(state.lastRunAt).toISOString()) : 'ещё не было'}
@@ -411,20 +409,6 @@ function VpnPanel({ state }: { state: VpnState }) {
             </li>
           ))}
         </ul>
-      )}
-      {state.checks.length > 0 && working.length < state.checks.length && (
-        <details className="mt-2 text-xs text-slate-500">
-          <summary className="cursor-pointer">Что не сработало ({state.checks.length - working.length})</summary>
-          <ul className="mt-1 space-y-0.5">
-            {state.checks
-              .filter((c) => !c.ok)
-              .map((c) => (
-                <li key={c.port}>
-                  {c.name} · :{c.port} · {c.note}
-                </li>
-              ))}
-          </ul>
-        </details>
       )}
     </div>
   );
@@ -482,7 +466,12 @@ function SourceCard({
             <h2 className="text-lg font-semibold text-slate-900">{source.name}</h2>
             <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${status.cls}`}>{status.label}</span>
             {!source.enabled && (
-              <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600">отключён</span>
+              <span
+                className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600"
+                title="В расписании не участвует; кнопка «Запустить» собирает объявления вручную"
+              >
+                отключён в расписании
+              </span>
             )}
           </div>
           <p className="mt-1 text-sm text-slate-500">
@@ -519,8 +508,14 @@ function SourceCard({
             <button
               type="button"
               onClick={onRun}
-              disabled={runningBusy || probing || !source.enabled || !source.available}
-              title={!source.available ? source.unavailableReason ?? 'Источник недоступен' : 'Запустить сбор этой площадки'}
+              disabled={runningBusy || probing || !source.available}
+              title={
+                !source.available
+                  ? source.unavailableReason ?? 'Источник недоступен'
+                  : source.enabled
+                    ? 'Запустить сбор этой площадки'
+                    : 'Источник выключен (в расписании не участвует) — запуск по кнопке всё равно соберёт объявления'
+              }
               className="btn-primary"
             >
               <Play className="h-4 w-4" />

@@ -74,6 +74,10 @@ export interface VpnState {
     lines: number;
     candidates: number;
     parsed: number;
+    /** Сколько выходов из файла попало в цикл проверки (лимит VPN_MAX_CONFIGS). */
+    checked: number;
+    /** Сколько из них рабочих в последнем цикле. */
+    working: number;
     skipped: Record<string, number>;
     samples: string[];
   }[];

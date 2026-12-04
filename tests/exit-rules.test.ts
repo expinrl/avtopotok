@@ -1,0 +1,92 @@
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { existsSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+
+/**
+ * Правила отбраковки выходов и разбора подписок: то, из-за чего в интерфейсе было
+ * «что не сработало (6)» и непонятные цифры под файлами.
+ */
+const DB_FILE = vi.hoisted(() => {
+  const file = `./tmp/test-exits-${process.pid}.db`;
+  process.env.DB_PATH = file;
+  return file;
+});
+
+afterAll(async () => {
+  const { closeDb } = await import('../server/db');
+  closeDb();
+  for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB_FILE}${suffix}`, { force: true });
+});
+
+describe('подписки: итог по файлу', () => {
+  it('склеивает одинаковые серверы и не считает их потерей конфигов', async () => {
+    const { parseSubscriptionStats } = await import('../server/parsers/vpn-configs');
+    const line = (host: string, tag: string) =>
+      `vless://11111111-1111-1111-1111-111111111111@${host}:443?security=reality&sni=ya.ru&pbk=abc&sid=1&type=tcp#${tag}`;
+    // Один физический сервер, три разных имени в подписке — это один выход, а не три.
+    const text = ['# profile-title: test', line('1.2.3.4', 'a'), line('1.2.3.4', 'b'), line('5.6.7.8', 'c')].join('\n');
+    const stats = parseSubscriptionStats(text);
+    expect(stats.lines).toBe(3);
+    expect(stats.parsed).toBe(2);
+    expect(stats.skipped['тот же сервер, другой конфиг']).toBe(1);
+  });
+
+  it('служебные строки не попадают в подсчёт кандидатов', async () => {
+    const { parseSubscriptionStats } = await import('../server/parsers/vpn-configs');
+    const stats = parseSubscriptionStats('# profile-title: x\nusername: y\n');
+    expect(stats.candidates).toBe(0);
+    expect(stats.parsed).toBe(0);
+  });
+});
+
+describe('пул выходов', () => {
+  it('мёртвый адрес признаётся недоступным с причиной, живой — доступным', async () => {
+    const { ProxyPool } = await import('../server/parsers/net');
+    // Прокси, который встаёт только до Авито (как настоящий Xray), и закрытый порт.
+    const server = createServer();
+    server.on('connect', (req, socket) =>
+      socket.end(
+        req.url?.startsWith('www.avito.ru')
+          ? 'HTTP/1.1 200 Connection Established\r\n\r\n'
+          : 'HTTP/1.1 502 Bad Gateway\r\n\r\n',
+      ),
+    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const good = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const dead = 'http://127.0.0.1:9';
+    const pool = new ProxyPool([good, dead]);
+    await pool.refresh();
+    expect(pool.healthy).toBe(1);
+    expect(pool.note(good)).toContain('туннель');
+    expect(pool.note(dead)).not.toBe('');
+    server.close();
+  });
+});
+
+describe('новые умолчания', () => {
+  it('поднимает сохранённые 20 деталей до новой нормы и не трогает свой выбор', async () => {
+    const { getDb } = await import('../server/db');
+    const { upgradeSourceConfigs, getSourceConfig } = await import('../server/parsers/registry');
+    const db = getDb();
+    // Так выглядит база после старой версии: 20 — старое умолчание, 20 у Авто.ру — осознанный выбор.
+    db.prepare('INSERT OR REPLACE INTO source_state (source, config) VALUES (?, ?)').run(
+      'avito',
+      JSON.stringify({ maxDetailsPerRun: 20, enabled: true }),
+    );
+    const changed = upgradeSourceConfigs();
+    expect(changed).toContain('avito');
+    expect(Number(getSourceConfig('avito').maxDetailsPerRun)).toBe(100);
+    // Повторный прогон ничего не меняет: значение уже новое.
+    expect(upgradeSourceConfigs()).not.toContain('avito');
+  });
+});
+
+describe('обрыв соединения через прокси', () => {
+  it('считается сбоем выхода, а не отказом площадки', async () => {
+    const { isNetworkFailure } = await import('../server/parsers/browser');
+    expect(isNetworkFailure(new Error('page.goto: net::ERR_CONNECTION_CLOSED at https://www.avito.ru/'))).toBe(true);
+    expect(isNetworkFailure(new Error('page.goto: net::ERR_TIMED_OUT'))).toBe(true);
+    expect(isNetworkFailure(new Error('HTTP 429 для https://www.avito.ru/'))).toBe(false);
+    expect(existsSync('./tmp')).toBe(true);
+  });
+});

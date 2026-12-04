@@ -730,7 +730,9 @@ export const dromAdapter: SourceAdapter = {
     // остальное догоняем следующими запусками.
     intervalMinutes: 1,
     fetchDetails: true,
-    maxDetailsPerRun: 20,
+    // Детали — отдельные страницы; 60 за запуск лучше, чем 20, но лимит окна Дрома
+    // (rateLimit) всё равно растянет их во времени, если площадка начнёт отвечать 429.
+    maxDetailsPerRun: 60,
     maxBrandsPerRun: 1,
     modelsPerRun: 4,
     modelPages: 5,
@@ -855,6 +857,8 @@ export const dromAdapter: SourceAdapter = {
 
   async fetchDetails(ctx: DetailContext): Promise<Partial<ParsedListing> | null> {
     try {
+      // Детали не долбят площадку пачкой: fetchText сам выдерживает межстраничный интервал
+      // источника и лимит окна (rateLimit), поэтому здесь дополнительная пауза не нужна.
       const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), ...rateLimit(ctx.config), log: ctx.log });
       return parseDromDetail(text);
     } catch (err) {

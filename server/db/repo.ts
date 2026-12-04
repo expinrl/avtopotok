@@ -309,6 +309,15 @@ export function markStaleAsRemoved(source: string, hours: number): number {
   return res.changes;
 }
 
+/** Сколько объявлений источника ещё ждут деталей: видно, сколько осталось за пределами нормы запуска. */
+export function countListingsNeedingDetails(source: string): number {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT COUNT(*) AS n FROM listings WHERE source = ? AND status = 'active' AND detail_fetched_at IS NULL")
+    .get(source) as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
 export function getListingsNeedingDetails(source: string, limit: number): { id: string; url: string; sourceId: string }[] {
   const db = getDb();
   return db
