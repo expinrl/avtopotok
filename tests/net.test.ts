@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { ProxyPool, isProxyFailure, parseProxyList } from '../server/parsers/net';
+import { createServer, type Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ProxyPool, isProxyFailure, parseProxyList, probeTunnel } from '../server/parsers/net';
 
 describe('parseProxyList', () => {
   it('понимает разные форматы и убирает дубликаты', () => {
@@ -113,5 +114,40 @@ describe('разные площадки — разные выходы', () => {
     pool.report(first, false);
     const second = pool.pick('www.avito.ru')!;
     expect(second).not.toBe(first);
+  });
+});
+
+describe('probeTunnel', () => {
+  const servers: Server[] = [];
+
+  afterEach(() => {
+    for (const server of servers.splice(0)) server.close();
+  });
+
+  /** Локальный «Xray»: на CONNECT отвечает тем кодом, который задан. */
+  async function tunnelServer(code: number): Promise<number> {
+    const server = createServer();
+    server.on('connect', (_req, socket) => socket.end(`HTTP/1.1 ${code} ${code === 200 ? 'Connection Established' : 'Forbidden'}\r\n\r\n`));
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return (server.address() as { port: number }).port;
+  }
+
+  it('считает рабочим выход, который открывает туннель до Авито', async () => {
+    const port = await tunnelServer(200);
+    const result = await probeTunnel(`http://127.0.0.1:${port}`);
+    expect(result).toMatchObject({ ok: true, note: 'туннель есть' });
+  });
+
+  it('отклоняет выход, который отвечает отказом', async () => {
+    const port = await tunnelServer(403);
+    const result = await probeTunnel(`http://127.0.0.1:${port}`);
+    expect(result).toMatchObject({ ok: false, note: 'прокси ответил HTTP 403' });
+  });
+
+  it('не висит на закрытом порту', async () => {
+    const result = await probeTunnel('http://127.0.0.1:1', 'www.avito.ru:443', 1_000);
+    expect(result.ok).toBe(false);
+    expect(result.ms).toBeLessThan(2_000);
   });
 });

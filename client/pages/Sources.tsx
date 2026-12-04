@@ -324,8 +324,11 @@ function VpnPanel({ state }: { state: VpnState }) {
       </div>
       <p className="mt-1 text-slate-600">
         Подписки <code>igareck/vpn-configs-for-russia</code> → Xray → локальные HTTP-прокси: {summary}.
-        {' '}Конфигов в подписках: <strong>{state.configsInSubscriptions}</strong>, за цикл проверяем{' '}
-        <strong>{Math.min(state.maxConfigs, state.configsInSubscriptions)}</strong> (лимит <code>VPN_MAX_CONFIGS</code>).
+        {' '}Серверов в подписках: <strong>{state.configsInSubscriptions}</strong>, за цикл берём{' '}
+        <strong>{Math.min(state.maxConfigs, state.configsInSubscriptions)}</strong> (<code>VPN_MAX_CONFIGS</code>);
+        туннель поднялся у <strong>{state.tunnels ?? 0}</strong>, браузером проверяем{' '}
+        <strong>{Math.min(state.browserChecks ?? 0, state.tunnels ?? 0)}</strong> (<code>VPN_BROWSER_CHECKS</code>),
+        остальные живые идут в пул без проверки.
       </p>
       {state.subscriptionsInfo.length > 0 && (
         <details className="mt-2 text-xs text-slate-600">

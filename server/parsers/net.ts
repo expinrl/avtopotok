@@ -1,4 +1,5 @@
 import { ProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { connect as netConnect } from 'node:net';
 import { config } from '../config';
 
 let dispatcher: ProxyAgent | undefined | null = null;
@@ -165,6 +166,48 @@ export async function checkProxy(proxyUrl: string, timeoutMs = 12_000): Promise<
   } catch {
     return false;
   }
+}
+
+/**
+ * Быстрая проверка локального выхода (Xray) без браузера: открываем CONNECT-туннель до Авито.
+ * Так видно, что конфиг живой и туннель до площадки встаёт, за доли секунды вместо десятков
+ * секунд на загрузку страницы в Chromium. Что именно отдаёт Авито по TLS, проверяет браузер —
+ * но только у тех выходов, что прошли эту проверку.
+ */
+export function probeTunnel(proxyUrl: string, target = 'www.avito.ru:443', timeoutMs = 6_000): Promise<{ ok: boolean; note: string; ms: number }> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const done = (ok: boolean, note: string) => {
+      settled = true;
+      socket.destroy();
+      resolve({ ok, note, ms: Date.now() - started });
+    };
+    let settled = false;
+    let socket: ReturnType<typeof netConnect>;
+    try {
+      const parsed = new URL(proxyUrl);
+      socket = netConnect({ host: parsed.hostname, port: Number(parsed.port || 80) });
+    } catch (err) {
+      resolve({ ok: false, note: (err as Error).message, ms: Date.now() - started });
+      return;
+    }
+    socket.setTimeout(timeoutMs, () => done(false, `таймаут ${Math.round(timeoutMs / 1000)} с`));
+    socket.once('connect', () => {
+      socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+      let buffer = '';
+      socket.on('data', (chunk: Buffer) => {
+        buffer += chunk.toString('latin1');
+        const line = buffer.split('\r\n')[0];
+        if (!/^\S+ \d{3}/.test(line)) return;
+        const code = Number(line.split(' ')[1]);
+        done(code === 200, code === 200 ? 'туннель есть' : `прокси ответил HTTP ${code}`);
+      });
+    });
+    socket.once('error', (err) => {
+      const code = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+      done(false, String(code));
+    });
+  });
 }
 
 /**

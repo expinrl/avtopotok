@@ -48,7 +48,8 @@ function parseVless(uri: string): VlessParts | null {
   const at = parsed.body.lastIndexOf('@');
   if (at < 0) return null;
   const id = parsed.body.slice(0, at);
-  const hostPort = parsed.body.slice(at + 1);
+  // В части подписок после порта стоит слеш (`host:443/?type=…`) — это не часть адреса.
+  const hostPort = parsed.body.slice(at + 1).replace(/\/+$/, '');
   const colon = hostPort.lastIndexOf(':');
   if (colon < 0) return null;
   const host = hostPort.slice(0, colon).replace(/^\[|\]$/g, '');
@@ -99,7 +100,10 @@ function vlessStream(params: Record<string, string>): Record<string, unknown> {
 function parseVmess(uri: string): { host: string; port: number; body: Record<string, unknown>; tag: string } | null {
   try {
     const raw = uri.slice('vmess://'.length).split('#')[0];
-    const data = JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) as Record<string, unknown>;
+    const decoded = Buffer.from(raw, 'base64').toString('utf8');
+    // В публичных подписках к base64 иногда приклеены байты мусора: берём первый целый JSON.
+    const json = /^\{[\s\S]*\}/.exec(decoded.trim())?.[0] ?? decoded;
+    const data = JSON.parse(json) as Record<string, unknown>;
     const port = Number(data.port);
     const host = String(data.add ?? '');
     if (!host || !Number.isFinite(port)) return null;
@@ -115,7 +119,7 @@ function parseTrojan(uri: string): VlessParts | null {
   const at = parsed.body.lastIndexOf('@');
   if (at < 0) return null;
   const id = parsed.body.slice(0, at);
-  const hostPort = parsed.body.slice(at + 1);
+  const hostPort = parsed.body.slice(at + 1).replace(/\/+$/, '');
   const colon = hostPort.lastIndexOf(':');
   if (colon < 0) return null;
   const host = hostPort.slice(0, colon).replace(/^\[|\]$/g, '');
@@ -157,6 +161,20 @@ function parseShadowsocks(uri: string): { method: string; password: string; host
 function stablePort(seed: string): number {
   const digest = createHash('sha1').update(seed).digest();
   return 20_000 + (digest.readUInt16BE(0) % 20_000);
+}
+
+/** Занятые локальные порты: два конфига с одинаковым портом уронили бы один из процессов Xray. */
+const usedPorts = new Set<number>();
+
+/** Порт по строке подписки: тот же конфиг всегда получает тот же порт, разные — разные. */
+function allocatePort(seed: string): number {
+  for (let salt = 0; ; salt++) {
+    const port = stablePort(salt === 0 ? seed : `${seed}#${salt}`);
+    if (!usedPorts.has(port)) {
+      usedPorts.add(port);
+      return port;
+    }
+  }
 }
 
 function buildConfig(outbound: Record<string, unknown>, port: number): Record<string, unknown> {
@@ -281,6 +299,22 @@ export function uriToConfig(uri: string, port: number): VpnConfig | null {
   return null;
 }
 
+/** Ключ сервера из готового конфига Xray: `host:port`. Нужен, чтобы не проверять один сервер дважды. */
+export function serverKey(config: Record<string, unknown>): string | null {
+  try {
+    const outbound = (config.outbounds as Record<string, unknown>[] | undefined)?.[0];
+    if (!outbound) return null;
+    const settings = (outbound.settings ?? {}) as Record<string, unknown>;
+    const vnext = (settings.vnext as { address?: string; port?: number }[] | undefined)?.[0];
+    if (vnext?.address) return `${vnext.address}:${vnext.port ?? ''}`;
+    const servers = (settings.servers as { address?: string; port?: number }[] | undefined)?.[0];
+    if (servers?.address) return `${servers.address}:${servers.port ?? ''}`;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Все поддерживаемые конфиги из подписки, каждому — свой локальный порт (стабильный по строке). */
 export function parseSubscription(text: string): VpnConfig[] {
   return parseSubscriptionStats(text).configs;
@@ -308,6 +342,9 @@ export interface SubscriptionStats {
 export function parseSubscriptionStats(text: string): SubscriptionStats {
   const stats: SubscriptionStats = { lines: 0, candidates: 0, parsed: 0, skipped: {}, samples: [], configs: [] };
   const seen = new Set<string>();
+  // Один и тот же сервер встречается в подписке десятки раз с разными именами: без этого
+  // мы бы поднимали десятки процессов Xray на один и тот же адрес и проверяли его же.
+  const seenServers = new Set<string>();
   const note = (reason: string, uri: string) => {
     stats.skipped[reason] = (stats.skipped[reason] ?? 0) + 1;
     if (stats.samples.length < 5) stats.samples.push(`${reason}: ${uri.slice(0, 60)}…`);
@@ -326,11 +363,20 @@ export function parseSubscriptionStats(text: string): SubscriptionStats {
       continue;
     }
     seen.add(uri);
-    const config = uriToConfig(uri, stablePort(uri));
+    const port = allocatePort(uri);
+    const config = uriToConfig(uri, port);
     if (!config) {
+      usedPorts.delete(port);
       note(`не разобрался ${uri.slice(0, uri.indexOf('://'))}`, uri);
       continue;
     }
+    const server = serverKey(config.config);
+    if (server && seenServers.has(server)) {
+      usedPorts.delete(config.port);
+      stats.skipped['тот же сервер, другой конфиг'] = (stats.skipped['тот же сервер, другой конфиг'] ?? 0) + 1;
+      continue;
+    }
+    if (server) seenServers.add(server);
     stats.parsed++;
     stats.configs.push(config);
   }

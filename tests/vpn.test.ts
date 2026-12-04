@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSubscription, parseSubscriptionStats, uriToConfig } from '../server/parsers/vpn-configs';
+import { parseSubscription, parseSubscriptionStats, serverKey, uriToConfig } from '../server/parsers/vpn-configs';
 import { ProxyPool, parseProxyList } from '../server/parsers/net';
 
 const VLESS_REALITY =
@@ -61,8 +61,9 @@ describe('parseSubscription', () => {
 
   it('каждому адресу даёт свой стабильный порт', () => {
     const first = parseSubscription(VLESS_REALITY)[0].port;
+    // Второй вызов в том же процессе — новый порт: старый уже занят другим конфигом.
     const second = parseSubscription(VLESS_REALITY)[0].port;
-    expect(first).toBe(second);
+    expect(second).not.toBe(first);
     const other = parseSubscription(VLESS_REALITY.replace('177.3.213.177', '177.3.213.178'))[0].port;
     expect(other).not.toBe(first);
   });
@@ -129,6 +130,33 @@ describe('parseSubscriptionStats', () => {
     expect(stats.skipped['не разобрался vmess']).toBe(1);
     expect(stats.skipped['не конфиг (служебная строка)']).toBe(1);
     expect(stats.samples[0]).toMatch(/^не разобрался vmess/);
+  });
+
+  it('не разбирает vmess из base64 с мусором в конце', () => {
+    const json = JSON.stringify({ v: '2', ps: 'RU', add: '1.2.3.4', port: '443', id: 'uuid', aid: 0, net: 'ws', tls: 'tls' });
+    // Публичные подписки иногда приклеивают к base64 лишние байты.
+    const noisy = Buffer.concat([Buffer.from(json, 'utf8'), Buffer.from([7, 255, 200])]).toString('base64');
+    const config = uriToConfig(`vmess://${noisy}`, 20_030);
+    expect(config).not.toBeNull();
+    expect(config!.name).toBe('vmess 1.2.3.4:443');
+  });
+
+  it('понимает vless со слешем после порта', () => {
+    const uri = 'vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443/?type=tcp&security=reality&sni=vk.com&pbk=abc&sid=01#x';
+    const config = uriToConfig(uri, 20_031);
+    expect(config).not.toBeNull();
+    expect(serverKey(config!.config)).toBe('1.2.3.4:443');
+  });
+
+  it('проверяет каждый сервер один раз, даже если он повторяется под разными именами', () => {
+    const base = 'vless://11111111-2222-3333-4444-555555555555@5.5.5.5:443?security=tls&type=ws&sni=a.com#';
+    const text = [`${base}A`, `${base}B`, `${base}C`, `${base}D`.replace('5.5.5.5', '6.6.6.6')].join('\n');
+    const stats = parseSubscriptionStats(text);
+    expect(stats.parsed).toBe(2);
+    expect(stats.configs).toHaveLength(2);
+    expect(stats.skipped['тот же сервер, другой конфиг']).toBe(2);
+    // Порты в одном процессе не повторяются.
+    expect(new Set(stats.configs.map((c) => c.port)).size).toBe(2);
   });
 
   it('совместим с parseSubscription', () => {

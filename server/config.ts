@@ -94,10 +94,16 @@ export const config = {
   vpnRefreshMinutes: Number(process.env.VPN_REFRESH_MINUTES ?? 20),
 
   /** Сколько конфигов проверять в одном цикле (больше — дольше и заметнее нагрузка). */
-  vpnMaxConfigs: Number(process.env.VPN_MAX_CONFIGS ?? 24),
+  vpnMaxConfigs: Number(process.env.VPN_MAX_CONFIGS ?? 60),
 
   /** Сколько конфигов проверять одновременно. */
   vpnCheckConcurrency: Number(process.env.VPN_CHECK_CONCURRENCY ?? 3),
+
+  /**
+   * Сколько живых выходов проверять браузером. Браузер — самая дорогая часть (десятки секунд
+   * на выход), а пулу хватает нескольких подтверждённых: остальные живые идут в пул без проверки.
+   */
+  vpnBrowserChecks: Number(process.env.VPN_BROWSER_CHECKS ?? 6),
 
   /** Не загружать картинки, шрифты и видео в браузере (быстрее через медленные прокси). */
   // Картинки и шрифты для разбора объявлений не нужны, а трафик через прокси экономят заметно.

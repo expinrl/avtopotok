@@ -63,6 +63,8 @@ export interface VpnState {
   nextRunAt: number;
   checksTotal: number;
   configsInSubscriptions: number;
+  tunnels?: number;
+  browserChecks?: number;
   maxConfigs: number;
   subscriptionsInfo: {
     url: string;

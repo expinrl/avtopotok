@@ -2,11 +2,13 @@
 // поднимает для каждого конфига локальный HTTP-прокси через Xray и проверяет их настоящим браузером.
 // Работает по кругу, пока сервер запущен: адреса выгорают — менеджер поднимает новые.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { get as httpsGet } from 'node:https';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import path from 'node:path';
 import { config, rootDir } from '../config';
 import { isRunning } from './registry';
+import { probeTunnel } from './net';
 import { parseSubscriptionStats, type SubscriptionStats, type VpnConfig } from './vpn-configs';
 
 export interface VpnCheck {
@@ -36,8 +38,12 @@ export interface VpnState {
   checksTotal: number;
   /** Сколько конфигов реально было в подписках (до лимита VPN_MAX_CONFIGS). */
   configsInSubscriptions: number;
-  /** Лимит проверки за цикл (VPN_MAX_CONFIGS). */
+  /** Лимит конфигов на цикл (VPN_MAX_CONFIGS). */
   maxConfigs: number;
+  /** Сколько живых выходов проверяется браузером за цикл (VPN_BROWSER_CHECKS). */
+  browserChecks: number;
+  /** Сколько выходов прошли быстрый тест туннеля в последнем цикле. */
+  tunnels: number;
   /** По каждой подписке: строк, кандидатов, разобрано, что отброшено. */
   subscriptionsInfo: {
     url: string;
@@ -53,6 +59,8 @@ export interface VpnState {
 }
 
 type Checker = (port: number) => Promise<{ cards: number; status: number; note: string }>;
+/** Быстрая проверка выхода до браузера: встаёт ли туннель до Авито. */
+type TunnelProbe = (proxyUrl: string) => Promise<{ ok: boolean; note: string; ms: number }>;
 
 const state: VpnState = {
   enabled: Boolean(config.vpnSubscriptions),
@@ -70,6 +78,8 @@ const state: VpnState = {
   checksTotal: 0,
   configsInSubscriptions: 0,
   maxConfigs: config.vpnMaxConfigs,
+  browserChecks: config.vpnBrowserChecks,
+  tunnels: 0,
   subscriptionsInfo: [],
 };
 
@@ -77,6 +87,7 @@ const children = new Map<number, ChildProcess>();
 let timer: NodeJS.Timeout | null = null;
 let stopped = true;
 let checker: Checker | null = null;
+let tunnelProbe: TunnelProbe | null = null;
 /** Поколение запусков: позволяет прервать устаревший цикл при остановке. */
 let generation = 0;
 
@@ -100,10 +111,50 @@ function workDir(): string {
 // Подписки
 // ---------------------------------------------------------------------------
 
+/**
+ * Зеркало подписки для `fetch`, который в Node капризен к githubusercontent.
+ * `https://raw.githubusercontent.com/o/r/b/file` → `https://api.github.com/repos/o/r/contents/file?ref=b`.
+ * Пробуем сначала сам адрес, потом зеркало: у кого-то открывается одно, у кого-то другое.
+ */
+export function subscriptionMirror(url: string): string | null {
+  const match = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(url);
+  if (!match) return null;
+  const [, owner, repo, branch, file] = match;
+  return `https://api.github.com/repos/${owner}/${repo}/contents/${file}?ref=${branch}`;
+}
+
+function getText(url: string, timeoutMs = 30_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = httpsGet(url, { headers: { 'User-Agent': 'avtopotok', Accept: 'application/vnd.github.raw' } }, (res) => {
+      if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode ?? '—'} при загрузке подписки`));
+        return;
+      }
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => (text += chunk));
+      res.on('end', () => resolve(text));
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`таймаут ${Math.round(timeoutMs / 1000)} с`)));
+    req.on('error', reject);
+  });
+}
+
 async function fetchSubscription(url: string): Promise<string> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} при загрузке подписки`);
-  const text = await res.text();
+  const candidates = [url, subscriptionMirror(url)].filter((value): value is string => Boolean(value));
+  let lastError: unknown = null;
+  let text = '';
+  for (const candidate of candidates) {
+    try {
+      text = await getText(candidate);
+      lastError = null;
+      break;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (lastError) throw lastError;
   // Некоторые подписки отдают base64-список, а не строки vless://.
   if (!/^(vless|vmess|trojan|ss):\/\//m.test(text)) {
     try {
@@ -330,9 +381,40 @@ export async function refreshVpnExits(): Promise<number[]> {
     ).filter((item): item is VpnConfig => item != null);
     log(`Xray поднялся на ${ready.length} портах`);
 
+    // Этап 1: туннель. Дёшево (миллисекунды на выход) и отсекает мёртвые конфиги,
+    // не запуская для них браузер: раньше каждый из них стоил до 45 секунд.
+    const probe = tunnelProbe ?? ((proxyUrl: string) => probeTunnel(proxyUrl));
+    const tunnelled = await mapLimit(ready, Math.max(8, config.vpnCheckConcurrency * 4), async (item) => {
+      const result = await probe(localProxy(item.port));
+      if (!result.ok) {
+        log(`выход ${item.name} (:${item.port}) не поднялся — ${result.note} (${result.ms} мс)`);
+        return null;
+      }
+      return item;
+    });
+    const alive = tunnelled.filter((item): item is VpnConfig => item != null);
+    state.tunnels = alive.length;
+    log(`туннель встал у ${alive.length} из ${ready.length} выходов за ${Math.round((Date.now() - started) / 1000)} с`);
+
+    if (alive.length === 0) {
+      state.lastError = 'Ни один выход не поднялся: конфиги в подписках нерабочие или подписки недоступны';
+      return [];
+    }
+
+    // Этап 2: браузер — только у живых и не у всех: он дорогой (десятки секунд на выход),
+    // а пулу хватает нескольких проверенных. Остальные живые идут в пул без браузерной проверки:
+    // если площадка их отвергнет, пул это увидит сам и переключится.
     if (!checker) await waitForIdleSources();
     const check = checker ?? browserCheck;
-    const checks = await mapLimit(ready, Math.max(1, config.vpnCheckConcurrency), async (item) => {
+    // 0 — браузером не проверяем вовсе (только туннель): полезно, если Авито не собираем.
+    const browserLimit = Math.max(0, config.vpnBrowserChecks);
+    // browserLimit 0 — не проверяем браузером никого: все живые идут в пул без проверки.
+    const toVerify = browserLimit === 0 ? [] : alive.slice(0, browserLimit);
+    const unverified = alive.slice(browserLimit);
+    if (unverified.length > 0) {
+      log(`браузером проверяем ${toVerify.length} выходов, ещё ${unverified.length} живых идут в пул без проверки`);
+    }
+    const checks = await mapLimit(toVerify, Math.max(1, config.vpnCheckConcurrency), async (item) => {
       const began = Date.now();
       let result: VpnCheck;
       try {
@@ -359,6 +441,19 @@ export async function refreshVpnExits(): Promise<number[]> {
       }
       return result;
     });
+
+    // Живые, но не проверенные браузером: помечаем как рабочие с честной пометкой в журнале.
+    checks.push(
+      ...unverified.map((item) => ({
+        name: item.name,
+        port: item.port,
+        ok: true,
+        cards: 0,
+        status: 0,
+        checkedAt: Date.now(),
+        note: 'туннель есть, браузером не проверялся',
+      })),
+    );
 
     if (generation !== generationAtStart) return []; // менеджер остановили
     state.checks = checks;
@@ -391,7 +486,11 @@ export async function refreshVpnExits(): Promise<number[]> {
 }
 
 /** Периодическое обновление выходов; вызывается при старте сервера. */
-export async function startVpnManager(onExits: (ports: number[]) => void, customChecker?: Checker): Promise<void> {
+export async function startVpnManager(
+  onExits: (ports: number[]) => void,
+  customChecker?: Checker,
+  customTunnelProbe?: TunnelProbe,
+): Promise<void> {
   state.subscriptions = (config.vpnSubscriptions ?? '')
     .split(/[\s,;]+/)
     .map((s) => s.trim())
@@ -400,6 +499,7 @@ export async function startVpnManager(onExits: (ports: number[]) => void, custom
   if (!state.enabled) return;
   stopped = false;
   checker = customChecker ?? null;
+  tunnelProbe = customTunnelProbe ?? null;
   if (!xrayPath()) {
     state.lastError = 'Бинарник Xray не найден: положите его в vendor/xray/xray или задайте XRAY_PATH';
     log(state.lastError);
