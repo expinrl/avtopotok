@@ -7,6 +7,7 @@
 #   ./run.sh sh        зайти внутрь контейнера
 #   ./run.sh down      остановить и удалить контейнер (данные в томе сохраняются)
 #   ./run.sh reset     остановить и УДАЛИТЬ базу (том) — объявления будут собираться заново
+#   ./run.sh branch    показать, с какой ветки запускаетесь, и что в ней есть
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
@@ -26,25 +27,40 @@ env_get() {
   grep -E "^$1=" .env | tail -1 | cut -d= -f2- | tr -d '\r' || true
 }
 
-# --- Docker установлен и запущен? ----------------------------------------------
-command -v docker >/dev/null 2>&1 || die "Docker не найден. Установите Docker Desktop: https://www.docker.com/products/docker-desktop/
+# Ветка, с которой запускаемся: скрипт обновляет именно её, а не main. Нужно, чтобы
+# не забыть, что в работе нестабильная ветка, и не путать её с main.
+BRANCH_HINT=""
+if [ -d .git ] && command -v git >/dev/null 2>&1; then
+  BRANCH_HINT="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  [ "$BRANCH_HINT" = "HEAD" ] && BRANCH_HINT=""
+fi
+
+# Команда branch только читает git, Docker для неё не нужен.
+need_docker() {
+  command -v docker >/dev/null 2>&1 || die "Docker не найден. Установите Docker Desktop: https://www.docker.com/products/docker-desktop/
 После установки запустите Docker Desktop и откройте терминал заново."
-docker info >/dev/null 2>&1 || die "Docker установлен, но не отвечает. Запустите Docker Desktop и дождитесь, пока значок перестанет крутиться."
-COMPOSE=(docker compose)
-${COMPOSE[@]} version >/dev/null 2>&1 || {
-  command -v docker-compose >/dev/null 2>&1 && COMPOSE=(docker-compose) || die "Не найден docker compose (ни плагин, ни docker-compose)."
+  docker info >/dev/null 2>&1 || die "Docker установлен, но не отвечает. Запустите Docker Desktop и дождитесь, пока значок перестанет крутиться."
+  COMPOSE=(docker compose)
+  ${COMPOSE[@]} version >/dev/null 2>&1 || {
+    command -v docker-compose >/dev/null 2>&1 && COMPOSE=(docker-compose) || die "Не найден docker compose (ни плагин, ни docker-compose)."
+  }
 }
+
+CMD="${1:-up}"
 
 PORT="${AVTOPOTOK_PORT:-$(env_get PORT)}"; PORT="${PORT:-3000}"
 # Куда складывать базу на хосте (по умолчанию — папка data рядом с проектом)
 DATA_DIR="${AVTOPOTOK_DATA:-./data}"
 mkdir -p "$DATA_DIR" 2>/dev/null || true
 
-# .env при необходимости создаём: контейнер читает его через env_file
-if [ ! -f .env ]; then
+# .env при необходимости создаём: контейнер читает его через env_file.
+# Команда branch ничего не запускает — файлы не трогаем.
+if [ "$CMD" != "branch" ] && [ ! -f .env ]; then
   cp .env.example .env
   ok "Создан .env из .env.example (можно поправить настройки и перезапустить: ./run.sh down && ./run.sh up)."
 fi
+
+[ "$CMD" = "branch" ] || need_docker
 
 # Свежий код из GitHub. Если это не git-клон (скачали zip) или сети нет — просто продолжаем
 # с тем, что есть: обновление не должно мешать запуску.
@@ -54,7 +70,7 @@ git_pull() {
     return 0
   fi
   command -v git >/dev/null 2>&1 || { warn "git не найден — обновление пропущено."; return 0; }
-  BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+  BRANCH="${BRANCH_HINT:-main}"
   [ "$BRANCH" = "HEAD" ] && BRANCH=main
   say "Скачиваю свежий код (ветка $BRANCH)…"
   if ! git fetch --quiet origin 2>/dev/null; then
@@ -162,7 +178,6 @@ build_with_progress() {
   ok "Готово: http://localhost:$PORT"
 }
 
-CMD="${1:-up}"
 case "$CMD" in
   up|up-full)
     # ./run.sh up всегда скачивает свежий код: это и есть «обновиться и запуститься».
@@ -180,6 +195,9 @@ case "$CMD" in
     fi
     ensure_xray
     build_with_progress
+    if [ -n "$BRANCH_HINT" ] && [ "$BRANCH_HINT" != "main" ]; then
+      say "Запущена ветка $BRANCH_HINT (не main). Коммит: $(git log -1 --format='%h %s' 2>/dev/null || echo '—')"
+    fi
     if [ "$WIN" = 1 ] && command -v powershell >/dev/null 2>&1; then
       powershell -NoProfile -Command "Start-Process 'http://127.0.0.1:$PORT'" >/dev/null 2>&1 || true
     fi
@@ -192,6 +210,30 @@ case "$CMD" in
         ;;
     esac
     exec "${COMPOSE[@]}" -f docker-compose.yml logs -f --tail=80
+    ;;
+  branch)
+    # Что именно вы запускаете: ветка, коммит и есть ли расхождение с GitHub.
+    if [ ! -d .git ]; then
+      warn "Это не git-клон (скачан zip) — ветки нет, запускается то, что в папке."
+      exit 0
+    fi
+    BRANCH="${BRANCH_HINT:-main}"
+    say "Ветка: $BRANCH"
+    git log -1 --format='Коммит: %h %s (%cr)' || true
+    if git fetch --quiet origin 2>/dev/null; then
+      if git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
+        BEHIND="$(git rev-list --count "HEAD..origin/$BRANCH" 2>/dev/null || echo 0)"
+        AHEAD="$(git rev-list --count "origin/$BRANCH..HEAD" 2>/dev/null || echo 0)"
+        echo "  не забрано из GitHub: $BEHIND, не отправлено в GitHub: $AHEAD"
+      else
+        warn "Ветки $BRANCH нет на GitHub — запускается только локальная копия."
+      fi
+    else
+      warn "GitHub недоступен — проверить обновления не удалось."
+    fi
+    echo "  переключиться на main:        git checkout main && ./run.sh up"
+    echo "  вернуться на эту ветку:       git checkout $BRANCH && ./run.sh up"
+    echo "  обновить эту ветку до свежей: git fetch && git merge --ff-only origin/$BRANCH && ./run.sh up"
     ;;
   status)
     "${COMPOSE[@]}" -f docker-compose.yml ps || true

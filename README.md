@@ -298,6 +298,25 @@ NODE_ENV=production PORT=3000 npm start
 не мешает запуску. Свои правки перед обновлением можно сохранить: `git stash`, затем
 `./run.sh up`, затем `git stash pop`.
 
+### Как запустить не main, а рабочую ветку
+
+`run.sh` всегда обновляет **ту ветку, в которой лежит папка**, — переключаться на `main` не нужно.
+Порядок для проверки того, что ещё не смержено:
+
+```bash
+git clone https://github.com/expinrl/avtopotok.git
+cd avtopotok
+git checkout arena/78f762b7-avtopotok   # имя ветки — как в pull request или в списке веток
+./run.sh up                             # соберёт и запустит именно её
+```
+
+Чтобы посмотреть, что сейчас запущено и не отстало ли от GitHub: `./run.sh branch`.
+
+В той же папке можно переключаться между версиями: `git checkout main`, `./run.sh up` — и обратно
+`git checkout arena/78f762b7-avtopotok`, `./run.sh up`. База в `data/`, `.env` и настройки при этом
+не трогаются. Если в ветке появились новые коммиты: `git fetch && git merge --ff-only origin/<ветка>`,
+затем `./run.sh up` — или просто `./run.sh up`, он делает то же самое сам, когда правок в файлах нет.
+
 ## Команды
 
 ```bash
