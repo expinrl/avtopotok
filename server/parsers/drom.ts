@@ -371,8 +371,11 @@ const NOT_A_MAKE = new Set([
  * Служебные пути отсекаются списком NOT_A_MAKE.
  */
 function parseDromCatalog(html: string, kind: 'make' | 'region') {
+  const makes = new Set(loadMakeCatalog('drom').map((m) => m.slug));
   if (kind === 'region') {
-    return parseRegionCatalog(html, REGION_LINK).filter((e) => !NOT_A_MAKE.has(e.slug));
+    // У Дрома и марки, и города — ссылки вида `/слово/`. Если марка попала в города,
+    // план обхода получается `/audi/kia/` и площадка отвечает 404 — так и было.
+    return parseRegionCatalog(html, REGION_LINK).filter((e) => !NOT_A_MAKE.has(e.slug) && !makes.has(e.slug));
   }
   const cities = new Set(loadRegionCatalog('drom').map((r) => r.slug));
   return parseMakeCatalog(html, MAKE_LINK).filter((e) => !NOT_A_MAKE.has(e.slug) && !cities.has(e.slug));
@@ -525,11 +528,20 @@ function selectModels(cfg: SourceConfig, advance: boolean): { brand: string; mod
 }
 
 /** Города для обхода: явный `region` в настройках → справочник городов Дрома → вся Россия. */
+/** Город у Дрома подписан кириллицей, марка и разделы — латиницей (`rate_car`, `addbull`). */
+function looksLikeCity(entry: { slug: string; name: string }): boolean {
+  return /[а-яё]/i.test(entry.name);
+}
+
 export function regionList(cfg: SourceConfig): string[] {
   const configured = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
   if (configured && configured !== 'all' && configured !== 'rossiya') return [configured];
-  const catalog = loadRegionCatalog('drom').map((r) => r.slug);
+  const makes = new Set(loadMakeCatalog('drom').map((m) => m.slug));
+  const catalog = loadRegionCatalog('drom')
+    .filter((r) => looksLikeCity(r) && !makes.has(r.slug) && !NOT_A_MAKE.has(r.slug))
+    .map((r) => r.slug);
   if (catalog.length > 0) return catalog;
+  // Пустой список городов лучше мусорного: обходим всю страну, а не «город audi».
   return [''];
 }
 
@@ -575,6 +587,22 @@ export function rememberNotFound(url: string): string | null {
 }
 
 /**
+ * Чистит сохранённый справочник городов: в него могли попасть марки (`audi`, `kia`) —
+ * тогда план обхода строился как `/audi/kia/` и площадка отвечала 404.
+ * Возвращает число оставшихся городов.
+ */
+export function cleanRegionCatalog(): number {
+  const entries = loadRegionCatalog('drom');
+  if (entries.length === 0) return 0;
+  const makes = new Set(loadMakeCatalog('drom').map((m) => m.slug));
+  // Город у Дрома — кириллическое название («Москва»), у марки — латиница. Плюс сверка со справочником марок.
+  const keep = entries.filter((e) => looksLikeCity(e) && !makes.has(e.slug) && !NOT_A_MAKE.has(e.slug));
+  if (keep.length === entries.length || keep.length === 0) return entries.length;
+  saveCatalog('drom', 'region', keep.map((r) => ({ slug: r.slug, name: r.name })));
+  return keep.length;
+}
+
+/**
  * Проверяет сохранённый справочник марок и выбрасывает то, что маркой не является:
  * города (`/moskva/`), страницы разделов и прочие пути, попавшие туда при разборе каталога.
  * Возвращает число оставшихся марок.
@@ -588,6 +616,16 @@ export function cleanMakeCatalog(): number {
   if (keep.length === entries.length || keep.length === 0) return entries.length;
   saveCatalog('drom', 'make', keep.map((m) => ({ slug: m.slug, name: m.name, modelsCount: m.modelsCount })));
   return keep.length;
+}
+
+/**
+ * Забывает справочники и запомненные 404 (для тестов и для случая «справочник пересобран»).
+ * module: кэши живут в памяти процесса, поэтому тестам и повторной сборке нужен сброс.
+ */
+export function resetDromCaches(): void {
+  notFound.clear();
+  brandCursor = null;
+  modelCursor = null;
 }
 
 /** Отбрасывает маски/модели, которые площадка уже не отдаёт. */
@@ -645,6 +683,11 @@ async function prepareCatalogs(ctx: ParseContext): Promise<void> {
   const after = cleanMakeCatalog();
   if (before > 0 && after < before) {
     ctx.log(`Справочник марок Дрома очищен: было ${before}, осталось ${after} (города и разделы убраны)`);
+  }
+  const citiesBefore = loadRegionCatalog('drom').length;
+  const citiesAfter = cleanRegionCatalog();
+  if (citiesBefore > 0 && citiesAfter < citiesBefore) {
+    ctx.log(`Справочник городов Дрома очищен: было ${citiesBefore}, осталось ${citiesAfter} (марки и разделы убраны)`);
   }
   const configured = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
   const wholeCatalog = configured.includes('all') || configured.filter((b) => b && b !== 'all').length === 0;

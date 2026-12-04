@@ -102,7 +102,14 @@ function collectMarks(node: unknown, out: Map<string, MakeEntry>, depth: number)
  * сегментом пути (`/<город>/…` для Дрома и Авито, `https://auto.ru/<город>/…` для Авто.ру).
  * Из пути вытаскиваются только известные городу сегменты — `linkPattern` задаёт их форму.
  */
-export function parseRegionCatalog(html: string, linkPattern: RegExp): RegionEntry[] {
+/**
+ * Название города по-русски. У Дрома в «гео» кириллица, но часть ссылок — латиницей
+ * (`rate_car`, `addbull`): это не города, а разделы. Латиницу среди городов отбрасываем,
+ * иначе городом обхода становится `/rate_car/kia/`. Исключение — всем известные написания.
+ */
+const FOREIGN_CITY = /^(spb|msk|sankt-peterburg|piter|sochi|kazan)$/;
+
+export function parseRegionCatalog(html: string, linkPattern: RegExp, latin = false): RegionEntry[] {
   const $ = loadHtml(html);
   const bySlug = new Map<string, RegionEntry>();
 
@@ -114,6 +121,7 @@ export function parseRegionCatalog(html: string, linkPattern: RegExp): RegionEnt
     const slug = match[1].toLowerCase();
     if (!slug || slug.length > 40) return;
     const name = cleanName(node.text(), 40) ?? slug;
+    if (!latin && !/[а-яё]/i.test(name) && !FOREIGN_CITY.test(slug)) return;
     if (!bySlug.has(slug)) bySlug.set(slug, { slug, name });
   });
 
@@ -138,7 +146,7 @@ export function saveCatalog(source: string, kind: 'make' | 'region', entries: { 
   const insert = db.prepare(
     `INSERT INTO make_catalog (source, slug, name, models_count, fetched_at, kind)
      VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (source, slug) DO UPDATE SET
+     ON CONFLICT (source, kind, slug) DO UPDATE SET
        name = excluded.name,
        models_count = excluded.models_count,
        fetched_at = excluded.fetched_at,

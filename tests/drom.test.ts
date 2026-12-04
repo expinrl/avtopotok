@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   buildSearchUrlGroups,
   modelCountsFromUrls,
@@ -10,6 +10,25 @@ import {
   parseDromSearch,
 } from '../server/parsers/drom';
 import type { SourceConfig } from '../server/parsers/types';
+
+/**
+ * Своя база на файл: тесты не должны видеть справочники, которые записали другие файлы тестов
+ * (иначе план обхода зависит от порядка запуска — так и было: «город kazan» из чужого теста).
+ */
+// vi.hoisted выполняется до статических импортов: иначе config прочитает DB_PATH уже после
+// того, как модуль drom загрузился, и тест возьмёт рабочую базу data/avtopotok.db.
+const DB_FILE = vi.hoisted(() => {
+  const file = `./tmp/test-drom-${process.pid}.db`;
+  process.env.DB_PATH = file;
+  return file;
+});
+
+afterAll(async () => {
+  const { closeDb } = await import('../server/db');
+  closeDb();
+  const { rmSync } = await import('node:fs');
+  for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB_FILE}${suffix}`, { force: true });
+});
 
 const baseConfig: SourceConfig = {
   enabled: true,

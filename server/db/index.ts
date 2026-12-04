@@ -93,14 +93,17 @@ CREATE TABLE IF NOT EXISTS source_runs (
 CREATE INDEX IF NOT EXISTS idx_source_runs ON source_runs(source, started_at DESC);
 -- Справочники площадок: каталог марок и список городов, снятые со страниц площадок.
 -- kind: make — марка (models_count — число моделей), region — город.
--- Первичный ключ (source, slug): марки и города разных площадок не пересекаются.
+-- Ключ (source, kind, slug): у марки и города может совпасть слаг (audi), и с ключом
+-- (source, slug) они затирали друг друга: город audi вытеснял марку Audi, и план
+-- обхода превращался в /audi/kia/ с 404.
 CREATE TABLE IF NOT EXISTS make_catalog (
   source TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'make',
   slug TEXT NOT NULL,
   name TEXT NOT NULL,
   models_count INTEGER,
   fetched_at TEXT NOT NULL,
-  PRIMARY KEY (source, slug)
+  PRIMARY KEY (source, kind, slug)
 );
 `;
 
@@ -117,6 +120,30 @@ function migrate(db: Database.Database): void {
   );
   if (!catalogColumns.has('kind')) {
     db.exec("ALTER TABLE make_catalog ADD COLUMN kind TEXT NOT NULL DEFAULT 'make'");
+  }
+  // Ключ был (source, slug): марка и город с одним слагом затирали друг друга. В SQLite
+  // первичный ключ не поменять — пересобираем таблицу. Данные переносятся как есть.
+  const keyColumns = (db.prepare('PRAGMA table_info(make_catalog)').all() as { name: string; pk: number }[])
+    .filter((c) => c.pk > 0)
+    .map((c) => c.name)
+    .sort();
+  const wanted = ['kind', 'slug', 'source'];
+  if (keyColumns.join(',') !== wanted.join(',')) {
+    db.exec(`
+      CREATE TABLE make_catalog_new (
+        source TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'make',
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        models_count INTEGER,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (source, kind, slug)
+      );
+      INSERT OR REPLACE INTO make_catalog_new (source, kind, slug, name, models_count, fetched_at)
+        SELECT source, kind, slug, name, models_count, fetched_at FROM make_catalog;
+      DROP TABLE make_catalog;
+      ALTER TABLE make_catalog_new RENAME TO make_catalog;
+    `);
   }
 }
 

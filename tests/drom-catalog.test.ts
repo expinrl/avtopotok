@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import type { SourceConfig } from '../server/parsers/types';
 
@@ -7,8 +7,12 @@ import type { SourceConfig } from '../server/parsers/types';
  * Именно из-за такого смешения обход запрашивал `/audi/toyota/` и получал 404.
  * Тест работает на своём файле базы: справочники пишутся в SQLite.
  */
-const DB_FILE = `./tmp/test-drom-catalog-${process.pid}.db`;
-process.env.DB_PATH = DB_FILE;
+// vi.hoisted — до статических импортов, иначе config прочитает DB_PATH слишком поздно.
+const DB_FILE = vi.hoisted(() => {
+  const file = `./tmp/test-drom-catalog-${process.pid}.db`;
+  process.env.DB_PATH = file;
+  return file;
+});
 
 type DromModule = typeof import('../server/parsers/drom');
 type CatalogModule = typeof import('../server/parsers/catalog');
@@ -49,12 +53,38 @@ describe('справочник марок Дрома', () => {
     expect(drom.cleanMakeCatalog()).toBe(1);
     expect(catalog.loadMakeCatalog('drom').map((m) => m.slug)).toEqual(['toyota']);
 
-    // После чистки план обхода — только настоящая марка.
+    // После чистки в марках только настоящая марка, а город берётся из справочника городов.
     const groups = drom.buildSearchUrlGroups({ ...base, brands: ['all'], region: 'all', maxBrandsPerRun: 0 });
-    expect(groups).toEqual([['https://auto.drom.ru/toyota/']]);
+    expect(groups).toEqual([['https://auto.drom.ru/moscow/toyota/']]);
+  });
+
+  it('марка не может стать городом обхода', () => {
+    // Ровно случай из журнала: в справочнике городов лежат марки, план обхода — /audi/kia/.
+    catalog.saveCatalog('drom', 'make', [
+      { slug: 'audi', name: 'Audi', modelsCount: 20 },
+      { slug: 'kia', name: 'Kia', modelsCount: 25 },
+    ]);
+    catalog.saveCatalog('drom', 'region', [
+      { slug: 'kazan', name: 'Казань' },
+      { slug: 'moscow', name: 'Москва' },
+      { slug: 'audi', name: 'audi' },
+      { slug: 'rate_car', name: 'rate car' },
+    ]);
+
+    // До чистки список городов всё равно годный: марки отсекаются на лету по справочнику марок
+    // и по названию (город у Дрома — кириллицей, марка — латиницей).
+    expect(drom.regionList({ ...base, region: 'all' })).toEqual(['kazan', 'moscow']);
+    expect(drom.cleanRegionCatalog()).toBe(2);
+    expect(catalog.loadRegionCatalog('drom').map((r) => r.slug)).toEqual(['kazan', 'moscow']);
+
+    const groups = drom.buildSearchUrlGroups({ ...base, brands: ['kia'], region: 'all', modelsPerRun: 0 });
+    expect(groups[0][0]).toBe('https://auto.drom.ru/kazan/kia/');
+    for (const url of groups.flat()) expect(url).not.toMatch(/\/audi\//);
   });
 
   it('адрес, отдавший 404, больше не запрашивается', () => {
+    drom.resetDromCaches();
+    catalog.saveCatalog('drom', 'region', []);
     catalog.saveCatalog('drom', 'make', [
       { slug: 'toyota', name: 'Toyota', modelsCount: 42 },
       { slug: 'kia', name: 'Kia', modelsCount: 30 },
