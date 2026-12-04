@@ -1,5 +1,4 @@
 import type { CheerioAPI } from 'cheerio';
-import { config } from '../config';
 import type {
   DetailContext,
   ParseContext,
@@ -12,9 +11,9 @@ import type {
 import { DetailsUnavailableError, fetchText, HttpStatusError, RobotsDisallowedError, SourceBlockedError, errorMessage } from './http';
 import { hasHttpProxy } from './net';
 import { browserAvailable } from './browser';
-import { AVITO_ACTOR, AVITO_BRANDS, apifyAvito, fetchViaApify, probeViaApify } from './apify';
+import { avitoMakeSlug, DEFAULT_BRANDS } from './brands';
 import { absoluteUrl, cleanText, extractJsonLd, extractWindowJson, findObjects, loadHtml, pickLargestFromSrcset } from './html';
-import { loadMakeCatalog } from './catalog';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { listingsFromJsonLd, listingFromSchemaOrg, toImages, toIsoDate, toNumber } from './schemaorg';
 import {
   normalizeBodyType,
@@ -38,17 +37,11 @@ import {
 const BASE = 'https://www.avito.ru';
 
 /**
- * У адаптера два режима:
- *  • mode = 'apify' (по умолчанию) — объявления собирает актор Apify, сюда приходят
- *    готовые структурированные записи. Нужен APIFY_TOKEN.
- *  • mode = 'direct' — собственный разбор вёрстки Авито. Страница открывается в настоящем
- *    браузере (Chromium): обычные HTTP-запросы площадка отклоняет (429 «проблема с IP»),
- *    а браузеру с российским IP отдаёт список. Нужен рабочий российский прокси
- *    (HTTPS_PROXY_LIST) и установленный Chromium (npx playwright install chromium).
+ * Прямой режим разбора вёрстки Авито: страница открывается в настоящем браузере (Chromium),
+ * потому что обычные HTTP-запросы площадка отклоняет (429 «проблема с IP»), а браузеру
+ * с российским IP отдаёт список. Нужен рабочий российский прокси (HTTPS_PROXY_LIST или
+ * выходы VPN-менеджера) и установленный Chromium (npx playwright install chromium).
  */
-function isApifyMode(cfg: SourceConfig): boolean {
-  return String(cfg.mode ?? 'apify') === 'apify';
-}
 
 const BROWSER_REQUIRED =
   'Для прямого режима нужен браузер: выполните `npx playwright install chromium` и перезапустите сервер';
@@ -57,38 +50,15 @@ async function requireBrowser(): Promise<void> {
   if (!(await browserAvailable())) throw new SourceBlockedError(BROWSER_REQUIRED);
 }
 
-function availability(cfg: SourceConfig): SourceAvailability {
-  if (!isApifyMode(cfg)) {
-    return {
-      ok: true,
-      reason: null,
-      hint: hasHttpProxy()
-        ? 'Прямой режим: страницы открываются в браузере (Chromium) через российский прокси. Если прокси перестал работать, Авито ответит «проблема с IP» — обновите HTTPS_PROXY_LIST.'
-        : 'Прямой режим без прокси: Авито отвечает 429 на запросы с зарубежных и дата-центровых IP. Нужен российский адрес в HTTPS_PROXY_LIST (и браузер: npx playwright install chromium).',
-    };
-  }
-  if (!config.apifyToken) {
-    return {
-      ok: false,
-      reason: 'Не задан APIFY_TOKEN: добавьте токен Apify в .env и перезапустите сервер',
-      hint: `Режим Apify: объявления собирает актор ${AVITO_ACTOR} (около $0.008 за объявление с деталями на Free-плане Apify). Прямой режим (mode=direct) работает без Apify: браузер + российский прокси.`,
-    };
-  }
-  return { ok: true, reason: null, hint: apifyAvito.costHint(cfg) };
+function availability(_cfg: SourceConfig): SourceAvailability {
+  return {
+    ok: true,
+    reason: null,
+    hint: hasHttpProxy()
+      ? 'Страницы открываются в браузере (Chromium) через российский прокси. Если прокси перестал работать, Авито ответит «проблема с IP» — обновите HTTPS_PROXY_LIST или дождитесь пересборки VPN-выходов.'
+      : 'Прокси не задан: Авито отвечает 429 на запросы с зарубежных и дата-центровых IP. Нужен российский адрес в HTTPS_PROXY_LIST (или подписка VPN_SUBSCRIPTIONS) и браузер: npx playwright install chromium.',
+  };
 }
-
-/** Slug'и марок Авито, которые отличаются от slug'ов в конфигурации. */
-const AVITO_MAKE_SLUGS: Record<string, string> = {
-  lada: 'vaz_lada',
-  vaz: 'vaz_lada',
-  moscvitch: 'moskvich',
-  moskvitch: 'moskvich',
-  cheryexeed: 'exeed',
-  'land-rover': 'land_rover',
-  'ssang-yong': 'ssang_yong',
-  'great-wall': 'great_wall',
-  'mercedes': 'mercedes-benz',
-};
 
 let brandCursor: number | null = null;
 
@@ -96,35 +66,137 @@ let brandCursor: number | null = null;
  * Адреса списков «Автомобили с пробегом»: `/all/avtomobili/s_probegom[/<марка>][?p=N]`.
  * Марки перебираются по кругу (maxBrandsPerRun за запуск), курсор хранится в конфигурации.
  */
+// ---------------------------------------------------------------------------
+// Справочники Авито: марки и города снимаются со страниц самой площадки
+// ---------------------------------------------------------------------------
+
+/** Каталог марок Авито: страница выбора марки в разделе «Автомобили с пробегом». */
+export const CATALOG_URL = `${BASE}/all/avtomobili/s_probegom`;
+
+/** Ссылка на марку в каталоге: `/all/avtomobili/s_probegom/bmw`. */
+const MAKE_LINK = /\/avtomobili\/s_probegom\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+
+/** Список городов Авито. */
+export const REGIONS_URL = `${BASE}/sitemap/geo`;
+
+/** Ссылка на город: `/moskva/avtomobili/…` (город — первый сегмент пути). */
+const REGION_LINK = /^https?:\/\/(?:www\.)?avito\.ru\/([a-z0-9_-]+)\/avtomobili\//i;
+
+/** Ссылка на город без домена (в разметке Авито пути часто относительные). */
+const REGION_LINK_RELATIVE = /^\/([a-z0-9_-]+)\/avtomobili\//i;
+
+/** Сколько часов справочник Авито считается свежим. */
+export const CATALOG_TTL_HOURS = 24;
+
+async function loadPage(url: string, waitFor: string): Promise<string> {
+  const { browserFetch } = await import('./browser');
+  const res = await browserFetch(url, { timeoutMs: 60_000, waitFor, waitTimeoutMs: 25_000 });
+  return res.text;
+}
+
 /**
- * Авито: каталог марок собирается с авто.ру (каталог самого Авито закрыт антиботом),
- * поэтому при обходе всего каталога справочник дополняется, если он ещё пуст.
+ * Снимает каталог марок Авито и сохраняет его в базу. Страницы открываются браузером
+ * через российский прокси — обычные запросы площадка отклоняет.
  */
-export async function ensureMakeCatalogForAvito(): Promise<void> {
-  if (loadMakeCatalog('avito').length > 0) return;
-  const { refreshMakeCatalog } = await import('./autoru');
-  await refreshMakeCatalog();
+export async function refreshMakeCatalog(): Promise<number> {
+  const html = await loadPage(CATALOG_URL, 'a[href*="/avtomobili/"]');
+  const entries = parseMakeCatalog(html, MAKE_LINK);
+  if (entries.length === 0) throw new Error('В каталоге Авито не нашлось марок');
+  return saveCatalog('avito', 'make', entries);
+}
+
+/** Снимает список городов Авито (город — первый сегмент адреса списка). */
+export async function refreshRegionCatalog(): Promise<number> {
+  const html = await loadPage(REGIONS_URL, 'a[href*="avtomobili"]');
+  const absolute = parseRegionCatalog(html, REGION_LINK);
+  // Относительные пути ловим отдельно: у них нет домена.
+  const relative = parseRegionCatalog(
+    html.replace(/href="\//g, `href="${BASE}/`),
+    REGION_LINK,
+  );
+  const bySlug = new Map<string, { slug: string; name: string }>();
+  for (const entry of [...absolute, ...relative]) if (!bySlug.has(entry.slug)) bySlug.set(entry.slug, entry);
+  const entries = [...bySlug.values()];
+  if (entries.length === 0) throw new Error('В справочнике городов Авито не нашлось городов');
+  return saveCatalog('avito', 'region', entries);
+}
+
+/** Пора ли пересобрать справочник марок Авито. */
+export function catalogStale(ttlHours = CATALOG_TTL_HOURS): boolean {
+  const at = catalogFetchedAt('avito', 'make');
+  if (!at) return true;
+  return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
+}
+
+/**
+ * Снимает справочники площадки перед обходом. Если каталог собрать не удалось,
+ * работаем по сохранённому, а при его отсутствии — по встроенному списку (пишем в журнал).
+ */
+async function prepareCatalogs(ctx: ParseContext): Promise<void> {
+  const cfg = ctx.config;
+  const rawBrands = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
+  const wholeCatalog = rawBrands.includes('all') || rawBrands.filter((b) => b && b !== 'all').length === 0;
+  const region = String(cfg.region ?? 'all').toLowerCase();
+  const wholeCountry = region === 'all' || region === 'rossiya' || region === '';
+
+  if (wholeCatalog) {
+    const saved = loadMakeCatalog('avito').length;
+    if (saved === 0 || catalogStale()) {
+      try {
+        const count = await refreshMakeCatalog();
+        ctx.log(`Каталог марок Авито: ${count}`);
+      } catch (err) {
+        ctx.log(
+          saved > 0
+            ? `Каталог марок Авито не обновлён (${errorMessage(err)}), используем сохранённый: ${saved}`
+            : `Каталог марок Авито недоступен (${errorMessage(err)}), временно работаем по встроенному списку`,
+        );
+      }
+    } else {
+      ctx.log(`Каталог марок Авито из базы: ${saved}`);
+    }
+  }
+
+  if (wholeCountry) {
+    const saved = loadRegionCatalog('avito').length;
+    if (saved === 0) {
+      try {
+        const count = await refreshRegionCatalog();
+        ctx.log(`Справочник городов Авито: ${count}`);
+      } catch (err) {
+        ctx.log(`Справочник городов Авито недоступен (${errorMessage(err)}), обходим всю Россию`);
+      }
+    } else {
+      ctx.log(`Справочник городов Авито из базы: ${saved}`);
+    }
+  }
+}
+
+/**
+ * Города для обхода. Порядок: явный `region` в настройках → справочник городов площадки
+ * (снятый со страницы «города») → вся Россия (`all`, один общий список).
+ */
+export function regionList(cfg: SourceConfig): string[] {
+  const configured = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
+  if (configured && configured !== 'all' && configured !== 'rossiya') return [configured];
+  const catalog = loadRegionCatalog('avito').map((r) => r.slug);
+  if (catalog.length > 0) return catalog;
+  return ['all'];
 }
 
 export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
-  let region = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'all';
-  if (region === 'rossiya') region = 'all';
   const pages = Math.min(Math.max(Number(cfg.pages ?? 1), 1), 10);
-  // `brands: ['all']` (или пустой список) — обход всего каталога марок Авито: справочник марок
-  // собирается с авто.ру, плюс список из настроек как запасной вариант.
+  // `brands: ['all']` (или пустой список) — обход всего каталога марок Авито: список марок
+  // снимается со страницы самой площадки (prepareCatalogs). Встроенный DEFAULT_BRANDS
+  // используется только как запасной вариант, когда каталог собрать не удалось.
   const rawBrands = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
   const wholeCatalog = rawBrands.includes('all') || rawBrands.filter((b) => b && b !== 'all').length === 0;
-  // Каталог Авито закрыт антиботом, поэтому марки берём с авто.ру. Счётчиков объявлений там нет,
-  // поэтому вперёд идут марки, которых на Авито заведомо много (порядок из AVITO_BRANDS),
-  // а остальные — по алфавиту, в конце очереди.
   const catalog = wholeCatalog ? loadMakeCatalog('avito').map((m) => m.slug) : [];
-  const source = catalog.length > 0 ? [...rawBrands, ...AVITO_BRANDS, ...catalog] : rawBrands;
-  const fallback = wholeCatalog && catalog.length === 0 ? AVITO_BRANDS : [];
-  const brands = [...source, ...fallback]
+  const brands = [...rawBrands, ...(catalog.length > 0 ? catalog : wholeCatalog ? DEFAULT_BRANDS : [])]
     .filter((b) => b && b !== 'all')
-    .map((b) => AVITO_MAKE_SLUGS[b] ?? b.replace(/[^a-z0-9_-]/gi, ''))
+    .map((b) => avitoMakeSlug(b))
     .filter((b, i, all) => all.indexOf(b) === i);
-  const base = `${BASE}/${region}/avtomobili/s_probegom`;
+  const regions = regionList(cfg);
 
   let selected: string[] = [''];
   if (brands.length > 0) {
@@ -140,9 +212,13 @@ export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
     }
   }
 
+  // Город стоит первым сегментом адреса: /<город>/avtomobili/s_probegom[/<марка>][?p=N].
   const urls: string[] = [];
-  for (const brand of selected) {
-    for (let p = 1; p <= pages; p++) urls.push(`${base}${brand ? `/${brand}` : ''}${p > 1 ? `?p=${p}` : ''}`);
+  for (const region of regions) {
+    const base = `${BASE}/${region}/avtomobili/s_probegom`;
+    for (const brand of selected) {
+      for (let p = 1; p <= pages; p++) urls.push(`${base}${brand ? `/${brand}` : ''}${p > 1 ? `?p=${p}` : ''}`);
+    }
   }
   return urls;
 }
@@ -619,9 +695,9 @@ export const avitoAdapter: SourceAdapter = {
   id: 'avito',
   name: 'Авито',
   siteUrl: BASE,
-  note: 'Авито закрыт для автоматизированного доступа (HTTP 429 «проблема с IP»). По умолчанию объявления собирает актор Apify; собственный парсер доступен в режиме direct: браузер Chromium + российский прокси.',
+  note: 'Авито закрыт для автоматизированного доступа обычными HTTP-запросами (429 «проблема с IP»). Собственный парсер открывает страницы в браузере Chromium через российский прокси.',
   defaultConfig: {
-    // Включается после добавления APIFY_TOKEN (или прокси для прямого режима).
+    // Включается, когда есть рабочий российский прокси (HTTPS_PROXY_LIST или VPN-выходы).
     enabled: false,
     intervalMinutes: 1440,
     fetchDetails: true,
@@ -630,25 +706,21 @@ export const avitoAdapter: SourceAdapter = {
     region: 'all',
     pages: 1,
     requestDelayMs: 8000,
-    mode: 'apify',
-    actor: AVITO_ACTOR,
-    brands: AVITO_BRANDS,
+    brands: DEFAULT_BRANDS,
     maxBrandsPerRun: 1,
     maxItemsPerRun: 100,
-    includeDetails: true,
-    location: 'Россия',
   },
 
   availability,
 
   async probe(cfg): Promise<ProbeResult> {
-    if (isApifyMode(cfg)) return probeViaApify(apifyAvito, cfg);
-    const url = buildSearchUrls(cfg, false)[0];
     try {
       await requireBrowser();
-      if (Array.isArray(cfg.brands) && (cfg.brands as string[]).includes('all')) {
-        await ensureMakeCatalogForAvito().catch(() => undefined);
-      }
+      // Проверка доступности идёт по адресу из каталога площадки; если каталога ещё нет,
+      // собираем его здесь же (ошибки не мешают проверке — адрес возьмётся из настроек).
+      await prepareCatalogs({ config: cfg, log: () => {}, signal: AbortSignal.timeout(120_000) }).catch(() => undefined);
+      const url = buildSearchUrls(cfg, false)[0];
+      if (!url) return { ok: false, status: 'error', message: 'Не удалось построить адрес списка: пустой каталог марок' };
       const { text } = await fetchText(url, { delayMs: requestDelay(cfg) });
       const items = parseAvitoSearch(text);
       if (items.length === 0) {
@@ -663,28 +735,20 @@ export const avitoAdapter: SourceAdapter = {
   },
 
   async fetchListings(ctx: ParseContext) {
-    if (!isApifyMode(ctx.config) && Array.isArray(ctx.config.brands) && (ctx.config.brands as string[]).includes('all')) {
-      try {
-        await ensureMakeCatalogForAvito();
-        ctx.log(`Справочник марок: ${loadMakeCatalog('avito').length}`);
-      } catch (err) {
-        ctx.log(`Справочник марок недоступен (${errorMessage(err)}), берём список из настроек`);
-      }
-    }
-    if (isApifyMode(ctx.config)) {
-      const output = await fetchViaApify(apifyAvito, ctx);
-      return { ...output, skipDetails: true };
-    }
     await requireBrowser();
+    // Сначала справочники площадки (марки и города), затем запросы объявлений по ним.
+    await prepareCatalogs(ctx);
     const urls = buildSearchUrls(ctx.config);
     const listings: ParsedListing[] = [];
     const errors: string[] = [];
     const seen = new Set<string>();
     let pages = 0;
+    const maxItems = Number(ctx.config.maxItemsPerRun ?? 0);
     const delayMs = requestDelay(ctx.config);
 
     for (const url of urls) {
       if (ctx.signal.aborted) break;
+      if (maxItems > 0 && listings.length >= maxItems) break;
       try {
         const { text } = await fetchText(url, { signal: ctx.signal, delayMs });
         const items = parseAvitoSearch(text);
@@ -693,6 +757,7 @@ export const avitoAdapter: SourceAdapter = {
           if (seen.has(item.sourceId)) continue;
           seen.add(item.sourceId);
           listings.push(item);
+          if (maxItems > 0 && listings.length >= maxItems) break;
         }
         ctx.log(`${url}: ${items.length} объявлений`);
       } catch (err) {

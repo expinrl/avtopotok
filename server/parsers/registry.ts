@@ -73,6 +73,9 @@ export function getAdapter(id: string): SourceAdapter | undefined {
   return ADAPTERS.get(id as SourceId);
 }
 
+/** Настройки, которых больше нет в коде (например, после отказа от Apify). */
+const OBSOLETE_KEYS = ['mode', 'actor', 'includeDetails', 'location'];
+
 export function getSourceConfig(id: SourceId): SourceConfig {
   const adapter = ADAPTERS.get(id);
   if (!adapter) throw new Error(`Неизвестный источник: ${id}`);
@@ -85,6 +88,9 @@ export function getSourceConfig(id: SourceId): SourceConfig {
       saved = {};
     }
   }
+  // Старые ключи из базы (они остались в сохранённой конфигурации) не отдаём в интерфейс
+  // и адаптеры — их нет ни в одной текущей схеме настроек.
+  for (const key of OBSOLETE_KEYS) delete saved[key];
   return { ...adapter.defaultConfig, ...saved };
 }
 
@@ -99,7 +105,8 @@ function clampNumber(key: string, value: number): number {
     case 'maxBrandsPerRun':
       return Math.min(Math.max(Math.round(value), 0), 500);
     case 'maxItemsPerRun':
-      return Math.min(Math.max(Math.round(value), 1), 1000);
+      // 0 — без ограничения (адаптеры трактуют 0 как «брать всё, что попало в выдачу»).
+      return Math.min(Math.max(Math.round(value), 0), 1000);
     case 'modelsPerRun':
       return Math.min(Math.max(Math.round(value), 0), 500);
     case 'modelPages':
@@ -201,7 +208,7 @@ export function isRunning(id: string): boolean {
   return running.has(id);
 }
 
-/** Можно ли сейчас запустить источник (например, задан ли APIFY_TOKEN). */
+/** Можно ли сейчас запустить источник (например, доступен ли прокси и браузер). */
 export function getSourceAvailability(id: SourceId): SourceAvailability {
   const adapter = ADAPTERS.get(id);
   if (!adapter) return { ok: false, reason: `Неизвестный источник: ${id}`, hint: null };

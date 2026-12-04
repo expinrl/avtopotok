@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # АвтоПоток в контейнере — обёртка над docker compose.
-#   ./run.sh up        собрать и запустить (лёгкий образ: Дром работает, Авито/Авто.ру — нет)
+#   ./run.sh up        скачать свежий код, собрать и запустить (лёгкий образ: Дром работает, Авито/Авто.ру — нет)
 #   ./run.sh up-full   то же с Chromium (Авито и Авто.ру), образ ~1.5 ГБ, сборка долгая
 #   ./run.sh logs      логи (Ctrl+C — выйти)
 #   ./run.sh status    состояние контейнера и статистика базы
@@ -45,6 +45,33 @@ if [ ! -f .env ]; then
   cp .env.example .env
   ok "Создан .env из .env.example (можно поправить настройки и перезапустить: ./run.sh down && ./run.sh up)."
 fi
+
+# Свежий код из GitHub. Если это не git-клон (скачали zip) или сети нет — просто продолжаем
+# с тем, что есть: обновление не должно мешать запуску.
+git_pull() {
+  if [ ! -d .git ]; then
+    warn "Это не git-клон — обновление пропущено, запускаю текущую версию."
+    return 0
+  fi
+  command -v git >/dev/null 2>&1 || { warn "git не найден — обновление пропущено."; return 0; }
+  BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+  [ "$BRANCH" = "HEAD" ] && BRANCH=main
+  say "Скачиваю свежий код (ветка $BRANCH)…"
+  if ! git fetch --quiet origin 2>/dev/null; then
+    warn "Не удалось связаться с GitHub — запускаю текущую версию."
+    return 0
+  fi
+  if ! git diff --quiet 2>/dev/null || ! git diff --cached --quiet 2>/dev/null; then
+    warn "В проекте есть свои правки файлов — не трогаю их, запускаю как есть."
+    warn "(чтобы обновиться, сохраните правки: git stash  →  ./run.sh up  →  git stash pop)"
+    return 0
+  fi
+  if git merge --ff-only --quiet "origin/$BRANCH" 2>/dev/null; then
+    ok "Код обновлён: $(git log -1 --format='%h %s')"
+  else
+    warn "Ветка разошлась с GitHub — обновление пропущено, запускаю текущую версию."
+  fi
+}
 
 # Xray нужен для бесплатных российских выходов; бинарник в git не хранится (45 МБ).
 # ВАЖНО: в образ идёт Linux-бинарник, даже если вы на Windows — поэтому качаем его явно.
@@ -92,6 +119,8 @@ wait_ready() {
 CMD="${1:-up}"
 case "$CMD" in
   up|up-full)
+    # ./run.sh up всегда скачивает свежий код: это и есть «обновиться и запуститься».
+    git_pull || true
     if [ "$CMD" = "up-full" ]; then
       say "АвтоПоток в Docker → образ с Chromium (Авито и Авто.ру)"
       COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.browser.yml)

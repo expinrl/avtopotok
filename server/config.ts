@@ -45,10 +45,6 @@ export const config = {
   /** Через сколько часов отсутствия в выдаче объявление считается снятым. */
   staleHours: Number(process.env.STALE_HOURS ?? 72),
 
-  /** Токен Apify для сбора данных с Авито и Авто.ру через готовые акторы. */
-  apifyToken: process.env.APIFY_TOKEN ?? null,
-  apifyBaseUrl: process.env.APIFY_BASE_URL ?? 'https://api.apify.com',
-
   /** HTTP(S)-прокси для прямых запросов парсеров (например, российский резидентский). */
   httpProxy: process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? process.env.PROXY_URL ?? null,
 

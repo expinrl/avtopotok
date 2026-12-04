@@ -1,5 +1,4 @@
 import type { CheerioAPI } from 'cheerio';
-import { config } from '../config';
 import type {
   DetailContext,
   ParseContext,
@@ -11,9 +10,9 @@ import type {
 } from './types';
 import { DetailsUnavailableError, fetchText, RobotsDisallowedError, SourceBlockedError, errorMessage } from './http';
 import { parseAutoRuDetail } from './autoru-detail';
-import { loadMakeCatalog, parseMakeCatalog, saveMakeCatalog } from './catalog';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { browserAvailable } from './browser';
-import { AUTORU_ACTOR, AUTORU_BRANDS, AUTORU_CITIES, apifyAutoru, fetchViaApify, probeViaApify } from './apify';
+import { autoruMakeSlug, AUTORU_CITIES, DEFAULT_BRANDS } from './brands';
 import {
   absoluteUrl,
   cleanText,
@@ -44,50 +43,26 @@ import {
 const BASE = 'https://auto.ru';
 
 /**
- * У адаптера два режима:
- *  • mode = 'apify' (по умолчанию) — объявления собирает актор Apify, сюда приходят
- *    готовые структурированные записи. Нужен APIFY_TOKEN.
- *  • mode = 'direct' — собственный разбор вёрстки списков Авто.ру. Проверен на снимке
- *    страницы списка 2026 года (tests/fixtures/autoru-search.html). Авто.ру отвечает
- *    SmartCaptcha на запросы с зарубежных и дата-центровых IP, поэтому нужен российский
- *    прокси (HTTPS_PROXY). Страницы объявлений в этом режиме не разбираются.
+ * Собственный разбор вёрстки списков Авто.ру. Проверен на снимке страницы списка 2026 года
+ * (tests/fixtures/autoru-search.html). Авто.ру отвечает SmartCaptcha на запросы с зарубежных
+ * и дата-центровых IP: страница открывается в браузере (Chromium), который сам нажимает
+ * чекбокс капчи, и через российский прокси. Страницы объявлений в этом режиме не разбираются.
  */
-function isApifyMode(cfg: SourceConfig): boolean {
-  return String(cfg.mode ?? 'apify') === 'apify';
-}
 
 const BROWSER_REQUIRED =
-  'Для прямого режима нужен браузер: выполните `npx playwright install chromium` и перезапустите сервер';
+  'Для сбора нужен браузер: выполните `npx playwright install chromium` и перезапустите сервер';
 
 async function requireBrowser(): Promise<void> {
   if (!(await browserAvailable())) throw new SourceBlockedError(BROWSER_REQUIRED);
 }
 
-function availability(cfg: SourceConfig): SourceAvailability {
-  if (!isApifyMode(cfg)) {
-    return {
-      ok: true,
-      reason: null,
-      hint: 'Прямой режим: страница открывается в браузере (Chromium), чекбокс SmartCaptcha нажимается автоматически. Собственный парсер разбирает вёрстку списков; страницы объявлений не открываются, pagination запрещён robots.txt — только первая страница по марке и городу.',
-    };
-  }
-  if (!config.apifyToken) {
-    return {
-      ok: false,
-      reason: 'Не задан APIFY_TOKEN: добавьте токен Apify в .env и перезапустите сервер',
-      hint: `Режим Apify: объявления собирает актор ${AUTORU_ACTOR} (около $0.0045 за объявление на Free-плане Apify). Прямой режим (mode=direct) работает без Apify: браузер Chromium, первая страница по каждой марке.`,
-    };
-  }
-  return { ok: true, reason: null, hint: apifyAutoru.costHint(cfg) };
+function availability(_cfg: SourceConfig): SourceAvailability {
+  return {
+    ok: true,
+    reason: null,
+    hint: 'Страница открывается в браузере (Chromium), чекбокс SmartCaptcha нажимается автоматически. Собственный парсер разбирает вёрстку списков; страницы объявлений не открываются, пагинация запрещена robots.txt — только первая страница по марке и городу.',
+  };
 }
-
-/** Slug'и марок в адресах Авто.ру, отличающиеся от используемых у нас. */
-const DIRECT_MAKE_SLUGS: Record<string, string> = {
-  lada: 'vaz',
-  'mercedes-benz': 'mercedes',
-  moscvitch: 'moskvitch',
-  cheryexeed: 'exeed',
-};
 
 /** Курсор ротации марок в прямом режиме (берётся из конфигурации при первом использовании). */
 let brandCursor: number | null = null;
@@ -107,24 +82,41 @@ export function shouldUseCatalog(cfg: SourceConfig): boolean {
   return raw.includes('all') || raw.filter((b) => b && b !== 'all').length === 0 || Number(cfg.maxBrandsPerRun ?? 1) <= 0;
 }
 
+/**
+ * Марки для обхода — из каталога самой площадки (`CATALOG_URL` → таблица make_catalog).
+ * Явный список в настройках имеет приоритет. Встроенный DEFAULT_BRANDS — только запасной
+ * вариант, когда каталог ещё не собран (первый запуск без браузера или площадка закрыта).
+ */
 export function brandList(cfg: SourceConfig): string[] {
   const raw = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
   const configured = raw.filter((b) => b && b !== 'all');
   if (raw.includes('all') || configured.length === 0) {
     const catalog = loadMakeCatalog('autoru').map((m) => m.slug);
     if (catalog.length > 0) return catalog;
-    return AUTORU_BRANDS;
+    return DEFAULT_BRANDS;
   }
   return configured;
 }
 
-export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
-  const brands = brandList(cfg);
-  const cities = (Array.isArray(cfg.cities) && cfg.cities.length > 0 ? (cfg.cities as string[]) : [String(cfg.region ?? 'rossiya')])
+/**
+ * Города для обхода. Порядок: явный список в настройках → справочник городов площадки
+ * (снятый со страницы «города») → регион источника (`region`, по умолчанию вся Россия).
+ */
+export function cityList(cfg: SourceConfig): string[] {
+  const configured = (Array.isArray(cfg.cities) ? (cfg.cities as string[]) : [])
     .map((c) => String(c).replace(/[^a-z0-9_-]/gi, '').toLowerCase())
     .filter(Boolean);
+  if (configured.length > 0 && !configured.includes('all')) return configured;
+  const catalog = loadRegionCatalog('autoru').map((r) => r.slug);
+  if (catalog.length > 0) return catalog;
+  return [String(cfg.region ?? 'rossiya').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'rossiya'];
+}
+
+export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
+  const brands = brandList(cfg);
+  const cities = cityList(cfg);
   if (brands.length === 0 || cities.length === 0) return [];
-  const slug = (brand: string) => DIRECT_MAKE_SLUGS[brand] ?? brand.replace(/[^a-z0-9_-]/gi, '');
+  const slug = (brand: string) => autoruMakeSlug(brand);
   // С осени 2026 года адрес марки — `/cars/<марка>/used/` (раньше было `/cars/used/<марка>/`).
   const url = (city: string, brand: string) => `${BASE}/${city}/cars/${slug(brand)}/used/`;
 
@@ -422,37 +414,114 @@ function requestDelay(cfg: SourceConfig): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** Страница каталога марок авто.ру (без привязки к городу). */
+/**
+ * Каталог марок Авто.ру: страница «все марки» без привязки к городу.
+ * Каталог открыт и без российского адреса, но антибот на нём тоже встречается, поэтому
+ * страницу загружает браузер (в нём же нажимается капча, если она появилась).
+ */
 export const CATALOG_URL = `${BASE}/catalog/cars/`;
 
+/** Ссылка на марку в каталоге: `/catalog/cars/bmw/`. */
+const MAKE_LINK = /\/catalog\/cars\/([a-z0-9_-]+)\//i;
+
+/** Страница со списком городов (регионов) Авто.ру. */
+export const REGIONS_URL = `${BASE}/geo/`;
+
+/** Ссылка на город: `https://auto.ru/moskva/cars/…`. */
+const REGION_LINK = /auto\.ru\/([a-z0-9_-]+)\/cars\//i;
+
+/** Загружает страницу браузером и возвращает HTML (с ожиданием нужного селектора). */
+async function loadPage(url: string, waitFor: string): Promise<string> {
+  const { browserFetch } = await import('./browser');
+  const res = await browserFetch(url, { timeoutMs: 60_000, waitFor, waitTimeoutMs: 25_000 });
+  return res.text;
+}
+
 /**
- * Обновляет справочник марок: открывает каталог авто.ру и сохраняет все марки в базу.
- * Марки оттуда же нужны Авито: каталог Авито закрыт антиботом, а марки у площадок одинаковые.
+ * Снимает у площадки каталог марок и сохраняет его в базу.
+ * Возвращает число марок. Если каталог не разобрался — падает с понятной ошибкой,
+ * а вызывающая сторона решает, брать ли сохранённый справочник или встроенный список.
  */
 export async function refreshMakeCatalog(): Promise<number> {
-  // Каталог марок Авто.ру открыт и без российского адреса, поэтому идём напрямую в браузере:
-  // через пул прокси страница отдаёт антибот-заглушку.
-  const { browserFetch } = await import('./browser');
-  const res = await browserFetch(CATALOG_URL, {
-    timeoutMs: 60_000,
-    waitFor: 'a[href*="/catalog/cars/"]',
-    waitTimeoutMs: 25_000,
-  });
-  const entries = parseMakeCatalog(res.text);
+  const html = await loadPage(CATALOG_URL, 'a[href*="/catalog/cars/"]');
+  const entries = parseMakeCatalog(html, MAKE_LINK);
   if (entries.length === 0) throw new Error('В каталоге авто.ру не нашлось марок');
-  const count = saveMakeCatalog(entries, 'autoru');
-  // Для Авито те же марки со своими соответствиями (`lada` → `vaz_lada` и т. п.).
-  saveMakeCatalog(entries, 'avito');
-  return count;
+  return saveCatalog('autoru', 'make', entries);
+}
+
+/**
+ * Снимает у площадки список городов (у Авто.ру один адрес — `/<город>/cars/<марка>/used/`).
+ * Без него обход идёт по всей России (`rossiya`), то есть по одной странице на марку.
+ */
+export async function refreshRegionCatalog(): Promise<number> {
+  const html = await loadPage(REGIONS_URL, 'a[href*="/cars/"]');
+  const entries = parseRegionCatalog(html, REGION_LINK);
+  if (entries.length === 0) throw new Error('В справочнике городов авто.ру не нашлось городов');
+  return saveCatalog('autoru', 'region', entries);
+}
+
+/** Сколько часов справочник считается свежим, прежде чем снимать его заново. */
+export const CATALOG_TTL_HOURS = 24;
+
+/** Пора ли пересобрать справочник площадки. */
+export function catalogStale(source: string, ttlHours = CATALOG_TTL_HOURS): boolean {
+  const at = catalogFetchedAt(source, 'make');
+  if (!at) return true;
+  return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
+}
+
+/**
+ * Снимает справочники площадки перед обходом. Каталог марок нужен для «все марки»,
+ * города — чтобы ходить по городам площадки, а не по встроенному списку.
+ * Ошибки не прерывают сбор: работаем по сохранённому справочнику, а если его нет —
+ * по встроенному списку (об этом пишется строка в журнал источника).
+ */
+async function prepareCatalogs(ctx: ParseContext): Promise<void> {
+  const cfg: SourceConfig = ctx.config;
+  const wantsCatalog = shouldUseCatalog(cfg);
+  const wantsCities = !Array.isArray(cfg.cities) || (cfg.cities as string[]).length === 0
+    || (cfg.cities as string[]).includes('all');
+
+  if (wantsCatalog) {
+    const saved = loadMakeCatalog('autoru').length;
+    if (saved === 0 || catalogStale('autoru')) {
+      try {
+        const count = await refreshMakeCatalog();
+        ctx.log(`Каталог марок Авто.ру: ${count}`);
+      } catch (err) {
+        ctx.log(
+          saved > 0
+            ? `Каталог марок Авто.ру не обновлён (${errorMessage(err)}), используем сохранённый: ${saved}`
+            : `Каталог марок Авто.ру недоступен (${errorMessage(err)}), временно работаем по встроенному списку`,
+        );
+      }
+    } else {
+      ctx.log(`Каталог марок Авто.ру из базы: ${saved}`);
+    }
+  }
+
+  if (wantsCities) {
+    const saved = loadRegionCatalog('autoru').length;
+    if (saved === 0) {
+      try {
+        const count = await refreshRegionCatalog();
+        ctx.log(`Справочник городов Авто.ру: ${count}`);
+      } catch (err) {
+        ctx.log(`Справочник городов Авто.ру недоступен (${errorMessage(err)}), обходим «${cfg.region ?? 'rossiya'}»`);
+      }
+    } else {
+      ctx.log(`Справочник городов Авто.ру из базы: ${saved}`);
+    }
+  }
 }
 
 export const autoruAdapter: SourceAdapter = {
   id: 'autoru',
   name: 'Авто.ру',
   siteUrl: BASE,
-  note: 'Авто.ру закрыт SmartCaptcha для автоматизированных запросов. По умолчанию объявления собирает актор Apify; собственный парсер (режим direct) разбирает вёрстку списков, страница открывается в браузере.',
+  note: 'Авто.ру закрыт SmartCaptcha для автоматизированных запросов. Собственный парсер разбирает вёрстку списков, страница открывается в браузере (Chromium) через российский прокси.',
   defaultConfig: {
-    // Включается после добавления APIFY_TOKEN (или прокси для прямого режима).
+    // Включается, когда есть рабочий российский прокси (HTTPS_PROXY_LIST или VPN-выходы).
     enabled: false,
     intervalMinutes: 1440,
     fetchDetails: false,
@@ -460,19 +529,15 @@ export const autoruAdapter: SourceAdapter = {
     staleHours: 72,
     region: 'rossiya',
     pages: 1,
-    mode: 'apify',
-    actor: AUTORU_ACTOR,
-    brands: AUTORU_BRANDS,
+    brands: DEFAULT_BRANDS,
     cities: AUTORU_CITIES,
     maxBrandsPerRun: 1,
     maxItemsPerRun: 50,
-    includeDetails: true,
   },
 
   availability,
 
   async probe(cfg): Promise<ProbeResult> {
-    if (isApifyMode(cfg)) return probeViaApify(apifyAutoru, cfg);
     const url = buildSearchUrls(cfg, false)[0];
     if (!url) return { ok: false, status: 'error', message: 'Не заданы марки или города' };
     try {
@@ -491,20 +556,10 @@ export const autoruAdapter: SourceAdapter = {
   },
 
   async fetchListings(ctx: ParseContext) {
-    if (isApifyMode(ctx.config)) {
-      const output = await fetchViaApify(apifyAutoru, ctx);
-      return { ...output, skipDetails: true };
-    }
     await requireBrowser();
-    const wantsCatalog = shouldUseCatalog(ctx.config);
-    if (wantsCatalog) {
-      try {
-        const count = await refreshMakeCatalog();
-        ctx.log(`Справочник марок обновлён: ${count}`);
-      } catch (err) {
-        ctx.log(`Справочник марок не обновлён (${errorMessage(err)}), используем сохранённый`);
-      }
-    }
+    // Сначала справочники площадки, потом запросы объявлений: обход идёт только по тем маркам
+    // и городам, которые площадка сама показывает в каталоге.
+    await prepareCatalogs(ctx);
     const urls = buildSearchUrls(ctx.config);
     const listings: ParsedListing[] = [];
     const errors: string[] = [];

@@ -214,7 +214,7 @@ export interface SourceStatus {
   name: string;
   siteUrl: string;
   enabled: boolean;
-  /** Можно ли запустить источник сейчас (например, задан ли APIFY_TOKEN). */
+  /** Можно ли запустить источник сейчас (например, доступен ли прокси и браузер). */
   available: boolean;
   unavailableReason: string | null;
   /** Подсказка: режим работы, оценка стоимости сбора. */

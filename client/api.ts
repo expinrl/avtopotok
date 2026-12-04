@@ -32,6 +32,15 @@ export interface VpnCheck {
   note: string;
 }
 
+export interface CatalogState {
+  source: string;
+  makes: number;
+  regions: number;
+  makesFetchedAt: string | null;
+  regionsFetchedAt: string | null;
+  sampleMakes: string[];
+}
+
 export interface VpnState {
   enabled: boolean;
   xray: string | null;
@@ -188,6 +197,20 @@ export const api = {
   /** Российские выходы из бесплатных VPN-подписок (сервер/парсеры/vpn-manager.ts). */
   vpn(): Promise<VpnState> {
     return get('/api/vpn');
+  },
+
+  /** Справочники площадок: сколько марок и городов снято и когда. */
+  catalogs(): Promise<{ items: CatalogState[] }> {
+    return get('/api/catalog');
+  },
+
+  /** Пересобирает справочники: марки и города со страниц площадки. */
+  refreshCatalog(source: 'drom' | 'avito' | 'autoru', kind: 'make' | 'region' | 'all' = 'all'): Promise<{
+    ok: boolean;
+    items: { source: string; kind: string; ok: boolean; total?: number; error?: string }[];
+    catalogs?: CatalogState[];
+  }> {
+    return send('/api/catalog/refresh', 'POST', { source, kind });
   },
 
   refreshVpn(): Promise<VpnState> {

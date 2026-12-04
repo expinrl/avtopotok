@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS source_runs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_source_runs ON source_runs(source, started_at DESC);
+-- Справочники площадок: каталог марок и список городов, снятые со страниц площадок.
+-- kind: make — марка (models_count — число моделей), region — город.
+-- Первичный ключ (source, slug): марки и города разных площадок не пересекаются.
 CREATE TABLE IF NOT EXISTS make_catalog (
   source TEXT NOT NULL,
   slug TEXT NOT NULL,
@@ -106,6 +109,14 @@ function migrate(db: Database.Database): void {
   const columns = new Set((db.prepare('PRAGMA table_info(listings)').all() as { name: string }[]).map((c) => c.name));
   if (!columns.has('valuation_basis')) {
     db.exec('ALTER TABLE listings ADD COLUMN valuation_basis TEXT');
+  }
+  // Справочники площадок (make_catalog) изначально хранили только марки. Теперь в той же
+  // таблице лежат и города: разделяем их колонкой kind. В старых базах колонки нет.
+  const catalogColumns = new Set(
+    (db.prepare('PRAGMA table_info(make_catalog)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!catalogColumns.has('kind')) {
+    db.exec("ALTER TABLE make_catalog ADD COLUMN kind TEXT NOT NULL DEFAULT 'make'");
   }
 }
 
