@@ -13,7 +13,7 @@ import { hasHttpProxy } from './net';
 import { browserAvailable } from './browser';
 import { avitoMakeSlug, DEFAULT_BRANDS } from './brands';
 import { absoluteUrl, cleanText, extractJsonLd, extractWindowJson, findObjects, loadHtml, pickLargestFromSrcset } from './html';
-import { loadMakeCatalog } from './catalog';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { listingsFromJsonLd, listingFromSchemaOrg, toImages, toIsoDate, toNumber } from './schemaorg';
 import {
   normalizeBodyType,
@@ -66,35 +66,137 @@ let brandCursor: number | null = null;
  * Адреса списков «Автомобили с пробегом»: `/all/avtomobili/s_probegom[/<марка>][?p=N]`.
  * Марки перебираются по кругу (maxBrandsPerRun за запуск), курсор хранится в конфигурации.
  */
+// ---------------------------------------------------------------------------
+// Справочники Авито: марки и города снимаются со страниц самой площадки
+// ---------------------------------------------------------------------------
+
+/** Каталог марок Авито: страница выбора марки в разделе «Автомобили с пробегом». */
+export const CATALOG_URL = `${BASE}/all/avtomobili/s_probegom`;
+
+/** Ссылка на марку в каталоге: `/all/avtomobili/s_probegom/bmw`. */
+const MAKE_LINK = /\/avtomobili\/s_probegom\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+
+/** Список городов Авито. */
+export const REGIONS_URL = `${BASE}/sitemap/geo`;
+
+/** Ссылка на город: `/moskva/avtomobili/…` (город — первый сегмент пути). */
+const REGION_LINK = /^https?:\/\/(?:www\.)?avito\.ru\/([a-z0-9_-]+)\/avtomobili\//i;
+
+/** Ссылка на город без домена (в разметке Авито пути часто относительные). */
+const REGION_LINK_RELATIVE = /^\/([a-z0-9_-]+)\/avtomobili\//i;
+
+/** Сколько часов справочник Авито считается свежим. */
+export const CATALOG_TTL_HOURS = 24;
+
+async function loadPage(url: string, waitFor: string): Promise<string> {
+  const { browserFetch } = await import('./browser');
+  const res = await browserFetch(url, { timeoutMs: 60_000, waitFor, waitTimeoutMs: 25_000 });
+  return res.text;
+}
+
 /**
- * Авито: каталог марок собирается с авто.ру (каталог самого Авито закрыт антиботом),
- * поэтому при обходе всего каталога справочник дополняется, если он ещё пуст.
+ * Снимает каталог марок Авито и сохраняет его в базу. Страницы открываются браузером
+ * через российский прокси — обычные запросы площадка отклоняет.
  */
-export async function ensureMakeCatalogForAvito(): Promise<void> {
-  if (loadMakeCatalog('avito').length > 0) return;
-  const { refreshMakeCatalog } = await import('./autoru');
-  await refreshMakeCatalog();
+export async function refreshMakeCatalog(): Promise<number> {
+  const html = await loadPage(CATALOG_URL, 'a[href*="/avtomobili/"]');
+  const entries = parseMakeCatalog(html, MAKE_LINK);
+  if (entries.length === 0) throw new Error('В каталоге Авито не нашлось марок');
+  return saveCatalog('avito', 'make', entries);
+}
+
+/** Снимает список городов Авито (город — первый сегмент адреса списка). */
+export async function refreshRegionCatalog(): Promise<number> {
+  const html = await loadPage(REGIONS_URL, 'a[href*="avtomobili"]');
+  const absolute = parseRegionCatalog(html, REGION_LINK);
+  // Относительные пути ловим отдельно: у них нет домена.
+  const relative = parseRegionCatalog(
+    html.replace(/href="\//g, `href="${BASE}/`),
+    REGION_LINK,
+  );
+  const bySlug = new Map<string, { slug: string; name: string }>();
+  for (const entry of [...absolute, ...relative]) if (!bySlug.has(entry.slug)) bySlug.set(entry.slug, entry);
+  const entries = [...bySlug.values()];
+  if (entries.length === 0) throw new Error('В справочнике городов Авито не нашлось городов');
+  return saveCatalog('avito', 'region', entries);
+}
+
+/** Пора ли пересобрать справочник марок Авито. */
+export function catalogStale(ttlHours = CATALOG_TTL_HOURS): boolean {
+  const at = catalogFetchedAt('avito', 'make');
+  if (!at) return true;
+  return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
+}
+
+/**
+ * Снимает справочники площадки перед обходом. Если каталог собрать не удалось,
+ * работаем по сохранённому, а при его отсутствии — по встроенному списку (пишем в журнал).
+ */
+async function prepareCatalogs(ctx: ParseContext): Promise<void> {
+  const cfg = ctx.config;
+  const rawBrands = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
+  const wholeCatalog = rawBrands.includes('all') || rawBrands.filter((b) => b && b !== 'all').length === 0;
+  const region = String(cfg.region ?? 'all').toLowerCase();
+  const wholeCountry = region === 'all' || region === 'rossiya' || region === '';
+
+  if (wholeCatalog) {
+    const saved = loadMakeCatalog('avito').length;
+    if (saved === 0 || catalogStale()) {
+      try {
+        const count = await refreshMakeCatalog();
+        ctx.log(`Каталог марок Авито: ${count}`);
+      } catch (err) {
+        ctx.log(
+          saved > 0
+            ? `Каталог марок Авито не обновлён (${errorMessage(err)}), используем сохранённый: ${saved}`
+            : `Каталог марок Авито недоступен (${errorMessage(err)}), временно работаем по встроенному списку`,
+        );
+      }
+    } else {
+      ctx.log(`Каталог марок Авито из базы: ${saved}`);
+    }
+  }
+
+  if (wholeCountry) {
+    const saved = loadRegionCatalog('avito').length;
+    if (saved === 0) {
+      try {
+        const count = await refreshRegionCatalog();
+        ctx.log(`Справочник городов Авито: ${count}`);
+      } catch (err) {
+        ctx.log(`Справочник городов Авито недоступен (${errorMessage(err)}), обходим всю Россию`);
+      }
+    } else {
+      ctx.log(`Справочник городов Авито из базы: ${saved}`);
+    }
+  }
+}
+
+/**
+ * Города для обхода. Порядок: явный `region` в настройках → справочник городов площадки
+ * (снятый со страницы «города») → вся Россия (`all`, один общий список).
+ */
+export function regionList(cfg: SourceConfig): string[] {
+  const configured = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
+  if (configured && configured !== 'all' && configured !== 'rossiya') return [configured];
+  const catalog = loadRegionCatalog('avito').map((r) => r.slug);
+  if (catalog.length > 0) return catalog;
+  return ['all'];
 }
 
 export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
-  let region = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'all';
-  if (region === 'rossiya') region = 'all';
   const pages = Math.min(Math.max(Number(cfg.pages ?? 1), 1), 10);
-  // `brands: ['all']` (или пустой список) — обход всего каталога марок Авито: справочник марок
-  // собирается с авто.ру, плюс список из настроек как запасной вариант.
+  // `brands: ['all']` (или пустой список) — обход всего каталога марок Авито: список марок
+  // снимается со страницы самой площадки (prepareCatalogs). Встроенный DEFAULT_BRANDS
+  // используется только как запасной вариант, когда каталог собрать не удалось.
   const rawBrands = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
   const wholeCatalog = rawBrands.includes('all') || rawBrands.filter((b) => b && b !== 'all').length === 0;
-  // Каталог Авито закрыт антиботом, поэтому марки берём с авто.ру. Счётчиков объявлений там нет,
-  // поэтому вперёд идут марки, которых на Авито заведомо много (порядок из DEFAULT_BRANDS),
-  // а остальные — по алфавиту, в конце очереди.
   const catalog = wholeCatalog ? loadMakeCatalog('avito').map((m) => m.slug) : [];
-  const source = catalog.length > 0 ? [...rawBrands, ...DEFAULT_BRANDS, ...catalog] : rawBrands;
-  const fallback = wholeCatalog && catalog.length === 0 ? DEFAULT_BRANDS : [];
-  const brands = [...source, ...fallback]
+  const brands = [...rawBrands, ...(catalog.length > 0 ? catalog : wholeCatalog ? DEFAULT_BRANDS : [])]
     .filter((b) => b && b !== 'all')
     .map((b) => avitoMakeSlug(b))
     .filter((b, i, all) => all.indexOf(b) === i);
-  const base = `${BASE}/${region}/avtomobili/s_probegom`;
+  const regions = regionList(cfg);
 
   let selected: string[] = [''];
   if (brands.length > 0) {
@@ -110,9 +212,13 @@ export function buildSearchUrls(cfg: SourceConfig, advance = true): string[] {
     }
   }
 
+  // Город стоит первым сегментом адреса: /<город>/avtomobili/s_probegom[/<марка>][?p=N].
   const urls: string[] = [];
-  for (const brand of selected) {
-    for (let p = 1; p <= pages; p++) urls.push(`${base}${brand ? `/${brand}` : ''}${p > 1 ? `?p=${p}` : ''}`);
+  for (const region of regions) {
+    const base = `${BASE}/${region}/avtomobili/s_probegom`;
+    for (const brand of selected) {
+      for (let p = 1; p <= pages; p++) urls.push(`${base}${brand ? `/${brand}` : ''}${p > 1 ? `?p=${p}` : ''}`);
+    }
   }
   return urls;
 }
@@ -608,12 +714,13 @@ export const avitoAdapter: SourceAdapter = {
   availability,
 
   async probe(cfg): Promise<ProbeResult> {
-    const url = buildSearchUrls(cfg, false)[0];
     try {
       await requireBrowser();
-      if (Array.isArray(cfg.brands) && (cfg.brands as string[]).includes('all')) {
-        await ensureMakeCatalogForAvito().catch(() => undefined);
-      }
+      // Проверка доступности идёт по адресу из каталога площадки; если каталога ещё нет,
+      // собираем его здесь же (ошибки не мешают проверке — адрес возьмётся из настроек).
+      await prepareCatalogs({ config: cfg, log: () => {}, signal: AbortSignal.timeout(120_000) }).catch(() => undefined);
+      const url = buildSearchUrls(cfg, false)[0];
+      if (!url) return { ok: false, status: 'error', message: 'Не удалось построить адрес списка: пустой каталог марок' };
       const { text } = await fetchText(url, { delayMs: requestDelay(cfg) });
       const items = parseAvitoSearch(text);
       if (items.length === 0) {
@@ -628,15 +735,9 @@ export const avitoAdapter: SourceAdapter = {
   },
 
   async fetchListings(ctx: ParseContext) {
-    if (Array.isArray(ctx.config.brands) && (ctx.config.brands as string[]).includes('all')) {
-      try {
-        await ensureMakeCatalogForAvito();
-        ctx.log(`Справочник марок: ${loadMakeCatalog('avito').length}`);
-      } catch (err) {
-        ctx.log(`Справочник марок недоступен (${errorMessage(err)}), берём список из настроек`);
-      }
-    }
     await requireBrowser();
+    // Сначала справочники площадки (марки и города), затем запросы объявлений по ним.
+    await prepareCatalogs(ctx);
     const urls = buildSearchUrls(ctx.config);
     const listings: ParsedListing[] = [];
     const errors: string[] = [];

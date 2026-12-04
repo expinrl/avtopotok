@@ -28,11 +28,12 @@ import {
   runSource,
   updateSourceConfig,
 } from '../parsers/registry';
-import { getDb } from '../db';
 import { proxyPoolStatus } from '../parsers/net';
 import { refreshVpnNow, vpnState } from '../parsers/vpn-manager';
-import { loadMakeCatalog } from '../parsers/catalog';
-import { refreshMakeCatalog } from '../parsers/autoru';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog } from '../parsers/catalog';
+import * as dromCatalog from '../parsers/drom';
+import * as avitoCatalog from '../parsers/avito';
+import * as autoruCatalog from '../parsers/autoru';
 import { demoPhotoSvg } from '../services/demoPhoto';
 
 export const apiRouter = Router();
@@ -273,30 +274,87 @@ apiRouter.get('/sources', (_req, res) => {
   });
 });
 
-// Справочник марок: обход площадок по всему каталогу.
-apiRouter.get('/catalog', (_req, res) => {
-  const makes = loadMakeCatalog('autoru');
-  const fetchedAt = makes.length > 0 ? getDbMakeFetchedAt() : null;
-  res.json({ total: makes.length, fetchedAt, items: makes.slice(0, 1000) });
-});
+// Справочники площадок: марки и города, снятые со страниц самих площадок.
+// Ими пользуется обход объявлений: сначала справочник, потом запросы по нему.
+const CATALOGS = {
+  drom: { make: dromCatalog.refreshMakeCatalog, region: dromCatalog.refreshRegionCatalog },
+  avito: { make: avitoCatalog.refreshMakeCatalog, region: avitoCatalog.refreshRegionCatalog },
+  autoru: { make: autoruCatalog.refreshMakeCatalog, region: autoruCatalog.refreshRegionCatalog },
+} as const;
 
-apiRouter.post('/catalog/refresh', async (_req, res) => {
-  try {
-    const total = await refreshMakeCatalog();
-    res.json({ total, items: loadMakeCatalog('autoru').slice(0, 1000) });
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
+type CatalogSource = keyof typeof CATALOGS;
+type CatalogKind = 'make' | 'region';
 
-function getDbMakeFetchedAt(): string | null {
-  try {
-    const row = getDb().prepare('SELECT MAX(fetched_at) AS at FROM make_catalog').get() as { at: string | null };
-    return row?.at ?? null;
-  } catch {
-    return null;
-  }
+function catalogSource(value: unknown): CatalogSource | null {
+  return typeof value === 'string' && value in CATALOGS ? (value as CatalogSource) : null;
 }
+
+/** Справочники одной площадки (или всех, если площадка не указана). */
+function catalogState(source?: CatalogSource) {
+  const sources = source ? [source] : (Object.keys(CATALOGS) as CatalogSource[]);
+  return sources.map((id) => {
+    const makes = loadMakeCatalog(id);
+    const regions = loadRegionCatalog(id);
+    return {
+      source: id,
+      makes: makes.length,
+      regions: regions.length,
+      makesFetchedAt: catalogFetchedAt(id, 'make'),
+      regionsFetchedAt: catalogFetchedAt(id, 'region'),
+      sampleMakes: makes.slice(0, 20).map((m) => m.slug),
+    };
+  });
+}
+
+apiRouter.get('/catalog', (req, res) => {
+  const source = catalogSource(str(req.query, 'source'));
+  if (str(req.query, 'source') && !source) {
+    res.status(400).json({ error: 'Неизвестная площадка: ожидается drom, avito или autoru' });
+    return;
+  }
+  // `?source=drom&kind=make` — полный список марок или городов одной площадки.
+  const kind = str(req.query, 'kind') as CatalogKind | undefined;
+  if (source && (kind === 'make' || kind === 'region')) {
+    const items = kind === 'make' ? loadMakeCatalog(source) : loadRegionCatalog(source);
+    res.json({ source, kind, total: items.length, fetchedAt: catalogFetchedAt(source, kind), items: items.slice(0, 2000) });
+    return;
+  }
+  res.json({ items: catalogState(source ?? undefined) });
+});
+
+apiRouter.post('/catalog/refresh', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const requested = body.source ?? req.query.source;
+  const source = catalogSource(requested);
+  if (requested !== undefined && !source) {
+    res.status(400).json({ error: 'Неизвестная площадка: ожидается drom, avito или autoru' });
+    return;
+  }
+  const kind = (body.kind ?? req.query.kind) === 'region' ? 'region' : body.kind === 'all' ? 'all' : 'make';
+  const targets = source ? [source] : (Object.keys(CATALOGS) as CatalogSource[]);
+  const results: { source: string; kind: string; ok: boolean; total?: number; error?: string }[] = [];
+
+  for (const id of targets) {
+    const kinds: CatalogKind[] = kind === 'all' ? ['make', 'region'] : [kind];
+    for (const k of kinds) {
+      try {
+        const total = await CATALOGS[id][k]();
+        results.push({ source: id, kind: k, ok: true, total });
+      } catch (err) {
+        results.push({ source: id, kind: k, ok: false, error: (err as Error).message });
+      }
+    }
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  // Одиночный запрос по одной площадке и одному виду — отвечаем 500 при ошибке,
+  // как раньше; пакетный обход всегда отдаёт разбивку по площадкам.
+  if (results.length === 1 && failed.length === 1) {
+    res.status(500).json({ error: failed[0].error, items: results });
+    return;
+  }
+  res.json({ ok: failed.length === 0, items: results, catalogs: catalogState(source ?? undefined) });
+});
 
 // Российские выходы из бесплатных подписок: состояние и ручное обновление.
 apiRouter.get('/vpn', (_req, res) => {

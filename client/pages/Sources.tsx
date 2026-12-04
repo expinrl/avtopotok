@@ -3,9 +3,15 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Database, ExternalLink, Play, Radio, RefreshCw, Settings2, Shield, Upload } from 'lucide-react';
 import type { SourceStatus } from '../../shared/types';
-import { api, type ProbeResult, type VpnState } from '../api';
+import { api, type CatalogState, type ProbeResult, type VpnState } from '../api';
 import { formatDateTime, relativeTime } from '../lib/format';
 import { LoadingBlock } from '../components/ui';
+
+const SOURCE_TITLE: Record<string, string> = {
+  drom: 'Дром',
+  avito: 'Авито',
+  autoru: 'Авто.ру',
+};
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   ok: { label: 'Работает', cls: 'bg-emerald-100 text-emerald-700' },
@@ -117,6 +123,8 @@ export function Sources() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
   });
 
+  const catalogs = useQuery({ queryKey: ['catalogs'], queryFn: () => api.catalogs() });
+
   if (sources.isLoading) return <LoadingBlock text="Загружаем источники…" />;
 
   return (
@@ -145,6 +153,8 @@ export function Sources() {
           .
         </div>
       )}
+
+      {catalogs.data && <CatalogPanel items={catalogs.data.items} />}
 
       {sources.data?.vpn?.enabled && <VpnPanel state={sources.data.vpn} />}
 
@@ -175,6 +185,69 @@ export function Sources() {
           />
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Справочники площадок: марки и города, снятые со страниц самих площадок. Именно по этим
+ * спискам идёт обход объявлений — кнопка снимает их заново.
+ */
+function CatalogPanel({ items }: { items: CatalogState[] }) {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const refresh = useMutation({
+    mutationFn: (source: string) => api.refreshCatalog(source as 'drom' | 'avito' | 'autoru', 'all'),
+    onMutate: (source) => setBusy(source),
+    onSettled: () => setBusy(null),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['catalogs'] }),
+  });
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-4 py-4 text-sm shadow-sm">
+      <div className="flex items-center gap-2 font-semibold text-slate-900">
+        <Database className="h-4 w-4 text-indigo-600" />
+        Справочники площадок
+      </div>
+      <p className="mt-1 text-slate-600">
+        Перед сбором марки и города снимаются со страниц самой площадки, и объявления запрашиваются уже по этим
+        спискам. Встроенный список используется, только пока справочник не собран.
+      </p>
+      <ul className="mt-3 space-y-2">
+        {items.map((item) => (
+          <li key={item.source} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
+            <div>
+              <span className="font-medium text-slate-800">{SOURCE_TITLE[item.source] ?? item.source}</span>{' '}
+              <span className={item.makes > 0 ? 'text-slate-600' : 'text-amber-700'}>
+                марок: {item.makes || 'нет — используется встроенный список'}
+                {item.regions > 0 ? `, городов: ${item.regions}` : ''}
+              </span>
+              <div className="text-xs text-slate-500">
+                {item.makesFetchedAt ? `обновлено ${formatDateTime(new Date(item.makesFetchedAt).toISOString())}` : 'ещё не собирался'}
+                {item.sampleMakes.length > 0 && ` · например: ${item.sampleMakes.slice(0, 6).join(', ')}…`}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={refresh.isPending && busy === item.source}
+              onClick={() => refresh.mutate(item.source)}
+            >
+              <RefreshCw className={refresh.isPending && busy === item.source ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+              Обновить справочник
+            </button>
+          </li>
+        ))}
+      </ul>
+      {refresh.isError && <p className="mt-2 text-rose-600">{(refresh.error as Error).message}</p>}
+      {refresh.isSuccess && !refresh.data.ok && (
+        <p className="mt-2 text-amber-700">
+          Часть справочников не обновилась:{' '}
+          {refresh.data.items.filter((r) => !r.ok).map((r) => `${r.source}/${r.kind}`).join(', ')}
+        </p>
+      )}
     </div>
   );
 }

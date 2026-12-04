@@ -12,7 +12,7 @@ import {
   type RateLimitOptions,
 } from './http';
 import { getKnownListingUrls } from '../db/repo';
-import { loadMakeCatalog } from './catalog';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { dromMakeSlug, DEFAULT_BRANDS } from './brands';
 import { cleanText, extractJsonLd, loadHtml, pickLargestFromSrcset, textWithBreaks } from './html';
 import {
@@ -333,15 +333,79 @@ function rateLimit(cfg: SourceConfig): RateLimitOptions {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Справочники Дрома: марки и города со страниц самой площадки
+// ---------------------------------------------------------------------------
+
+/** Каталог марок Дрома. */
+export const CATALOG_URL = `${BASE}/all/`;
+
+/** Ссылка на марку в каталоге: `/toyota/`, `/mercedes_benz/`. */
+const MAKE_LINK = /^https?:\/\/(?:www\.)?auto\.drom\.ru\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+
+/** Список городов Дрома. */
+export const REGIONS_URL = `${BASE}/geo/`;
+
+/** Ссылка на город: `/moscow/`, `/sankt-peterburg/`. */
+const REGION_LINK = /^https?:\/\/(?:www\.)?auto\.drom\.ru\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+
+/** Сколько часов справочник Дрома считается свежим. */
+export const CATALOG_TTL_HOURS = 24;
+
+/** Служебные пути каталога: не марки (города, новости, справочники и т. п.). */
+const NOT_A_MAKE = new Set([
+  'all', 'geo', 'super', 'info', 'news', 'sale', 'used', 'new', 'auto', 'cars', 'sitemap',
+  'brands', 'catalog', 'photo', 'review', 'otzyv', 'china', 'moto', 'truck', 'bus', 'parts',
+]);
+
+/**
+ * Разбирает каталог Дрома. Марки — ссылки вида `/toyota/` в каталоге, города — ссылки
+ * вида `/moscow/` в «гео». У Дрома оба списка выглядят одинаково, поэтому города
+ * отделяются по справочнику: если страница каталога марок содержит ссылки на города
+ * из раздела «гео», они не попадут в марки благодаря запрещённым служебным путям выше.
+ */
+function parseDromCatalog(html: string, kind: 'make' | 'region') {
+  const parse = kind === 'make' ? parseMakeCatalog(html, MAKE_LINK) : parseRegionCatalog(html, REGION_LINK);
+  return parse.filter((e) => !NOT_A_MAKE.has(e.slug));
+}
+
+async function loadDromPage(url: string): Promise<string> {
+  const { text } = await fetchText(url, { skipRobots: false });
+  return text;
+}
+
+/** Снимает каталог марок Дрома и сохраняет его в базу. */
+export async function refreshMakeCatalog(): Promise<number> {
+  const html = await loadDromPage(CATALOG_URL);
+  const entries = parseDromCatalog(html, 'make') as { slug: string; name: string; modelsCount: number | null }[];
+  if (entries.length === 0) throw new Error('В каталоге Дрома не нашлось марок');
+  return saveCatalog('drom', 'make', entries);
+}
+
+/** Снимает список городов Дрома. */
+export async function refreshRegionCatalog(): Promise<number> {
+  const html = await loadDromPage(REGIONS_URL);
+  const entries = parseDromCatalog(html, 'region') as { slug: string; name: string }[];
+  if (entries.length === 0) throw new Error('В справочнике городов Дрома не нашлось городов');
+  return saveCatalog('drom', 'region', entries);
+}
+
+/** Пора ли пересобрать каталог марок Дрома. */
+export function catalogStale(ttlHours = CATALOG_TTL_HOURS): boolean {
+  const at = catalogFetchedAt('drom', 'make');
+  if (!at) return true;
+  return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
+}
+
 /**
  * Выбирает марки для запуска. Чтобы не перегружать площадку, за один запуск берётся
  * не больше maxBrandsPerRun марок; при следующих запусках список продолжается по кругу.
  */
 function selectBrands(cfg: SourceConfig, advance: boolean): string[] {
   const configured = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
-  // `brands: ['all']` — обход всего каталога марок (справочник собирается с авто.ру).
+  // `brands: ['all']` — обход всего каталога марок, снятого со страниц Дрома.
   const wholeCatalog = configured.includes('all') || configured.filter((b) => b && b !== 'all').length === 0;
-  const catalog = wholeCatalog ? loadMakeCatalog('autoru').map((m) => m.slug) : [];
+  const catalog = wholeCatalog ? loadMakeCatalog('drom').map((m) => m.slug) : [];
   const all =
     catalog.length > 0
       ? catalog
@@ -449,11 +513,21 @@ function selectModels(cfg: SourceConfig, advance: boolean): { brand: string; mod
   return selected;
 }
 
-function paginate(path: string, from: number, count: number): string[] {
+/** Города для обхода: явный `region` в настройках → справочник городов Дрома → вся Россия. */
+export function regionList(cfg: SourceConfig): string[] {
+  const configured = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
+  if (configured && configured !== 'all' && configured !== 'rossiya') return [configured];
+  const catalog = loadRegionCatalog('drom').map((r) => r.slug);
+  if (catalog.length > 0) return catalog;
+  return [''];
+}
+
+function paginate(region: string, path: string, from: number, count: number): string[] {
   const urls: string[] = [];
+  const prefix = region ? `${region}/` : '';
   for (let page = from; page < from + count; page++) {
-    // Дром использует пагинацию в пути: /kia/all/page2/ (параметр ?page= игнорируется).
-    urls.push(page <= 1 ? `${BASE}/${path}/` : `${BASE}/${path}/all/page${page}/`);
+    // Дром использует пагинацию в пути: /moscow/kia/all/page2/ (параметр ?page= игнорируется).
+    urls.push(page <= 1 ? `${BASE}/${prefix}${path}/` : `${BASE}/${prefix}${path}/all/page${page}/`);
   }
   return urls;
 }
@@ -461,22 +535,65 @@ function paginate(path: string, from: number, count: number): string[] {
 export function buildSearchUrlGroups(cfg: SourceConfig, advance = false): string[][] {
   const brands = selectBrands(cfg, advance);
   const pages = Math.min(Math.max(Number(cfg.pages ?? 2), 1), 10);
+  // Города обходятся по кругу вместе с марками: за запуск берётся один город из справочника
+  // площадки (курсор сохраняется в конфигурации), чтобы не раздувать число запросов.
+  const regions = regionList(cfg);
+  const regionIndex = regions.length > 1 ? Number(cfg.regionCursor ?? 0) % regions.length : 0;
+  const region = regions[regionIndex] ?? '';
+  if (regions.length > 1 && advance) cfg.regionCursor = (regionIndex + 1) % regions.length;
+
   const groups: string[][] = [];
   for (const brand of brands) {
     const slug = dromMakeSlug(String(brand));
     if (!slug) continue;
-    groups.push(paginate(slug, 1, pages));
+    groups.push(paginate(region, slug, 1, pages));
   }
   const modelPages = Math.min(Math.max(Number(cfg.modelPages ?? 1), 1), 10);
   for (const { brand, model, startPage } of selectModels(cfg, advance)) {
     const count = Math.max(0, Math.min(modelPages, 11 - startPage));
-    if (count > 0) groups.push(paginate(`${brand}/${model}`, startPage, count));
+    if (count > 0) groups.push(paginate(region, `${brand}/${model}`, startPage, count));
   }
   return groups;
 }
 
 function buildSearchUrls(cfg: SourceConfig): string[] {
   return buildSearchUrlGroups(cfg).flat();
+}
+
+/**
+ * Снимает справочники Дрома перед обходом: марки со страницы каталога и города из «гео».
+ * Запросов у Дрома мало (жёсткий лимит 429), поэтому каталог обновляется раз в сутки,
+ * а при ошибке используется сохранённый, затем встроенный список.
+ */
+async function prepareCatalogs(ctx: ParseContext): Promise<void> {
+  const cfg = ctx.config;
+  const configured = Array.isArray(cfg.brands) ? (cfg.brands as string[]).map((b) => String(b).trim().toLowerCase()) : [];
+  const wholeCatalog = configured.includes('all') || configured.filter((b) => b && b !== 'all').length === 0;
+  const region = String(cfg.region ?? 'all').toLowerCase();
+  const wholeCountry = !region || region === 'all' || region === 'rossiya';
+
+  if (wholeCatalog && catalogStale()) {
+    const saved = loadMakeCatalog('drom').length;
+    try {
+      const count = await refreshMakeCatalog();
+      ctx.log(`Каталог марок Дрома: ${count}`);
+    } catch (err) {
+      ctx.log(
+        saved > 0
+          ? `Каталог марок Дрома не обновлён (${errorMessage(err)}), используем сохранённый: ${saved}`
+          : `Каталог марок Дрома недоступен (${errorMessage(err)}), временно работаем по встроенному списку`,
+      );
+    }
+  }
+
+  if (wholeCountry && loadRegionCatalog('drom').length === 0) {
+    try {
+      const count = await refreshRegionCatalog();
+      ctx.log(`Справочник городов Дрома: ${count}`);
+    } catch (err) {
+      ctx.log(`Справочник городов Дрома недоступен (${errorMessage(err)}), обходим без привязки к городу`);
+    }
+  }
 }
 
 export const dromAdapter: SourceAdapter = {
@@ -524,6 +641,7 @@ export const dromAdapter: SourceAdapter = {
   },
 
   async fetchListings(ctx: ParseContext) {
+    await prepareCatalogs(ctx);
     const groups = buildSearchUrlGroups(ctx.config, true);
     const listings: ParsedListing[] = [];
     const errors: string[] = [];

@@ -47,6 +47,22 @@ export interface SourceConfig {
   [key: string]: unknown;
 }
 
+/** Марка из каталога площадки. */
+export interface MakeEntry {
+  /** Slug марки на площадке: `lada`, `mercedes-benz`, `mercedes`. */
+  slug: string;
+  /** Название как на площадке: «Lada», «Mercedes-Benz». */
+  name: string;
+  /** Сколько моделей у марки (если площадка показывает). */
+  modelsCount: number | null;
+}
+
+/** Город из справочника площадки: `moskva`, `sankt-peterburg`. */
+export interface RegionEntry {
+  slug: string;
+  name: string;
+}
+
 export interface ProbeResult {
   ok: boolean;
   status: 'ok' | 'blocked' | 'disallowed' | 'error' | 'empty';
