@@ -5,12 +5,12 @@ import type { DetailContext, ParseContext, ParsedListing, ProbeResult, RawVinRep
 import {
   fetchText,
   HttpStatusError,
+  RateLimitWaitError,
   RobotsDisallowedError,
   SourceBlockedError,
   describePacing,
   errorMessage,
   type RateLimitOptions,
-  RateLimitWaitError,
 } from './http';
 import { getKnownListingUrls } from '../db/repo';
 import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
@@ -331,6 +331,7 @@ function rateLimit(cfg: SourceConfig): RateLimitOptions {
     windowMs: (Number.isFinite(minutes) && minutes > 0 ? minutes : 10) * 60_000,
     cooldownMs: (Number.isFinite(cooldown) && cooldown > 0 ? cooldown : 20) * 60_000,
     adaptive: true,
+    viaProxy: cfg.viaProxy === true,
   };
 }
 
@@ -688,6 +689,12 @@ export const dromAdapter: SourceAdapter = {
             blocked = err.message;
             ctx.log(`Доступ ограничен: ${err.message}. Остановлено на ${url}`);
             break outer;
+          }
+          if (err instanceof RateLimitWaitError) {
+            // Площадка на паузе: не ждём здесь, а переходим к следующей марке.
+            ctx.log(`${url}: ${err.message}`);
+            errors.push(`${url}: ${err.message}`);
+            break;
           }
           if (err instanceof HttpStatusError && err.status === 404) {
             errors.push(`${url}: страница не найдена (404)`);

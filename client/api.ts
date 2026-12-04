@@ -210,6 +210,8 @@ export const api = {
     respectRobots: boolean;
     proxy: { total: number; healthy: number; proxies: { url: string; ok: boolean }[] };
     vpn?: VpnState;
+    /** Площадки, которые ходят через пул прокси (PROXY_FOR_SOURCES). */
+    proxySources?: string[];
   }> {
     return get('/api/sources', signal);
   },

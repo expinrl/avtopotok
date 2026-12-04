@@ -277,6 +277,8 @@ export async function runSource(
   // Переопределения из CLI действуют только на этот запуск и не сохраняются.
   const baseCfg = getSourceConfig(id);
   const cfg: SourceConfig = { ...baseCfg, ...overrides };
+  // Ходит ли площадка через пул прокси (PROXY_FOR_SOURCES). Адаптер передаёт это в fetchText.
+  cfg.viaProxy = config.proxyForSources.includes(id);
   const availability = adapter.availability?.(cfg);
   if (availability && !availability.ok) {
     throw new Error(availability.reason ?? 'Источник сейчас недоступен');

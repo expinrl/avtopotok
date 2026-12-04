@@ -91,3 +91,27 @@ describe('isProxyFailure', () => {
     expect(isProxyFailure(null)).toBe(false);
   });
 });
+
+
+describe('разные площадки — разные выходы', () => {
+  const alive = async () => true;
+
+  it('три площадки получают три разных прокси из пула', async () => {
+    const pool = new ProxyPool(['http://a:1', 'http://b:2', 'http://c:3'], alive);
+    await pool.refresh();
+    const drom = pool.pick('auto.drom.ru')!;
+    const avito = pool.pick('www.avito.ru')!;
+    const autoru = pool.pick('auto.ru')!;
+    // Пул закрепляет адрес за хостом: лимиты площадок не складываются на один IP.
+    expect(new Set([drom, avito, autoru]).size).toBe(3);
+  });
+
+  it('после отказа адреса хост переезжает на другой выход', async () => {
+    const pool = new ProxyPool(['http://a:1', 'http://b:2'], alive);
+    await pool.refresh();
+    const first = pool.pick('www.avito.ru')!;
+    pool.report(first, false);
+    const second = pool.pick('www.avito.ru')!;
+    expect(second).not.toBe(first);
+  });
+});

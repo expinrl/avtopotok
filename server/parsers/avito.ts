@@ -10,9 +10,9 @@ import type {
 } from './types';
 import {
   DetailsUnavailableError,
-  RateLimitWaitError,
   fetchText,
   HttpStatusError,
+  RateLimitWaitError,
   RobotsDisallowedError,
   SourceBlockedError,
   errorMessage,
@@ -731,7 +731,7 @@ export const avitoAdapter: SourceAdapter = {
       await prepareCatalogs({ config: cfg, log: (m) => log?.(m), signal: AbortSignal.timeout(120_000) }).catch(() => undefined);
       const url = buildSearchUrls(cfg, false)[0];
       if (!url) return { ok: false, status: 'error', message: 'Не удалось построить адрес списка: пустой каталог марок' };
-      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), log });
+      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), log, viaProxy: cfg.viaProxy === true });
       const items = parseAvitoSearch(text);
       if (items.length === 0) {
         return { ok: false, status: 'empty', message: 'Страница загружена, но объявления не найдены (структура могла измениться)' };
@@ -760,7 +760,7 @@ export const avitoAdapter: SourceAdapter = {
       if (ctx.signal.aborted) break;
       if (maxItems > 0 && listings.length >= maxItems) break;
       try {
-        const { text } = await fetchText(url, { signal: ctx.signal, delayMs, log: ctx.log });
+        const { text } = await fetchText(url, { signal: ctx.signal, delayMs, log: ctx.log, viaProxy: ctx.config.viaProxy === true });
         const items = parseAvitoSearch(text);
         pages++;
         for (const item of items) {
@@ -771,6 +771,12 @@ export const avitoAdapter: SourceAdapter = {
         }
         ctx.log(`${url}: ${items.length} объявлений`);
       } catch (err) {
+        // Пауза после 429: адрес отложен, идём к следующему — обход не встаёт на минуты.
+        if (err instanceof RateLimitWaitError) {
+          ctx.log(`${url}: ${err.message}`);
+          errors.push(`${url}: ${err.message}`);
+          continue;
+        }
         if (err instanceof SourceBlockedError) throw err;
         // Пауза после 429: адрес отложен, идём к следующему — обход не встаёт на минуты.
         if (err instanceof RateLimitWaitError) {
@@ -788,7 +794,7 @@ export const avitoAdapter: SourceAdapter = {
   async fetchDetails(ctx: DetailContext): Promise<Partial<ParsedListing> | null> {
     try {
       await requireBrowser();
-      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), log: ctx.log });
+      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), log: ctx.log, viaProxy: ctx.config.viaProxy === true });
       return parseAvitoDetail(text);
     } catch (err) {
       if (err instanceof HttpStatusError && (err.status === 404 || err.status === 410)) return null;

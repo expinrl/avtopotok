@@ -274,6 +274,8 @@ apiRouter.get('/sources', (_req, res) => {
     respectRobots: process.env.RESPECT_ROBOTS !== 'false',
     proxy: proxyPoolStatus(),
     vpn: vpnState(),
+    // Какие площадки ходят через пул прокси (PROXY_FOR_SOURCES) — показываем в интерфейсе.
+    proxySources: config.proxyForSources,
   });
 });
 

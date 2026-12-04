@@ -112,6 +112,8 @@ export interface RateLimitOptions {
    * успешных запросов постепенно возвращается к заданному.
    */
   adaptive?: boolean;
+  /** Идти через пул прокси, даже если площадка не обязана (PROXY_FOR_SOURCES). */
+  viaProxy?: boolean;
 }
 
 const DEFAULT_COOLDOWN_MS = 20 * 60_000;
@@ -196,7 +198,10 @@ async function withHostLock<T>(
       const wait = nextAllowedDelay(state, Date.now(), spacing + jitter, limit);
       if (wait <= 0) break;
       if (wait > maxWaitMs) {
+        // Вместо многочасового ожидания откладываем запрос и говорим об этом площадке-вызывающему:
+        // он идёт к следующей марке, а не простаивает. Возврат к этому адресу — по расписанию.
         const minutes = Math.ceil(wait / 60_000);
+        log?.(`Пауза ${minutes} мин: этот адрес сейчас не запрашиваем`);
         throw new RateLimitWaitError(
           `Площадка ограничивает частоту запросов: следующий запрос возможен не раньше чем через ${minutes} мин`,
         );
@@ -320,7 +325,8 @@ function looksLikeNotFound(text: string): boolean {
  * часть адресов («проблема с IP»), такие прокси запоминаются и какое-то время не используются.
  */
 async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions): Promise<FetchTextResult> {
-  const needsProxy = PROXY_REQUIRED_HOSTS.has(host);
+  // Обязательный прокси (Авито) или площадка выбрана для пула через PROXY_FOR_SOURCES.
+  const needsProxy = PROXY_REQUIRED_HOSTS.has(host) || (opts.viaProxy ?? false);
   const timeoutMs = Math.max(siteTimeoutMs(), 45_000);
   const tried = new Set<string>();
   let lastError: unknown = null;
@@ -375,14 +381,17 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
         lastError = lastBlocked;
         continue;
       }
+      opts.log?.(`Страница открылась: HTTP ${res.status}, ${(res.text.length / 1024).toFixed(0)} КБ${proxy ? ` через ${proxy.replace(/^https?:\/\//, '')}` : ''}`);
       if (proxy) reportProxy(proxy, true);
       knownGoodRoutes.set(host, proxy);
+      if (proxy) opts.log?.(`Выход: ${proxy.replace(/^https?:\/\//, '')}`);
       // Авито отдаёт 439 и для обычных страниц, и для несуществующих.
       const status = res.status === 439 && looksLikeNotFound(res.text) ? 404 : res.status;
       if (status >= 400 && status !== 439) throw new HttpStatusError(`HTTP ${status} для ${url}`, status);
       return { text: res.text, status, url: res.url };
     } catch (err) {
       if (err instanceof HttpStatusError) throw err;
+      opts.log?.(`Сбой сети${proxy ? ` через прокси ${proxy.replace(/^https?:\/\//, '')}` : ''}: ${errorMessage(err)}`);
       if (proxy) reportProxy(proxy, false);
       networkFailures++;
       lastError = err;
@@ -472,11 +481,31 @@ export async function fetchText(url: string, opts: FetchTextOptions = {}): Promi
 
     const buffer = Buffer.from(await res.arrayBuffer());
     const text = decodeBody(buffer, res.headers.get('content-type'));
+    opts.log?.(`Ответ ${res.status}, ${(text.length / 1024).toFixed(0)} КБ: ${url}`);
 
     const blocked = detectBlock(res.status, text);
     if (blocked) {
       // 429 при настроенном окне — это лимит частоты: ставим паузу и продолжаем после неё.
       const retryable = res.status === 429 && ((opts.maxPerWindow ?? 0) > 0 || opts.adaptive === true);
+      if (res.status === 429 && (opts.viaProxy ?? false) && (opts.rotations ?? 0) < config.proxyRotationsOn429) {
+        // Лимит на этом адресе, но в пуле есть другие: повторяем запрос через другой выход,
+        // не ставящую паузу на всю площадку. Пул закрепит за хостом новый прокси сам.
+        const used = opts.proxyUsed ?? null;
+        const next = pickProxy(parsed.host, used ? new Set([used]) : undefined);
+        if (next && next !== used) {
+          if (used) reportProxy(used, false);
+          opts.log?.(
+            `429 на этом выходе — пробую другой адрес (${(opts.rotations ?? 0) + 1} из ${config.proxyRotationsOn429})`,
+          );
+          return fetchText(url, {
+            ...opts,
+            rotations: (opts.rotations ?? 0) + 1,
+            proxyUsed: next,
+            // Повторяем сразу с другим адресом: общая пауза здесь не нужна.
+            delayMs: Math.min(opts.delayMs ?? 0, 1500),
+          });
+        }
+      }
       if (retryable) {
         const state = hostState(parsed.host);
         const now = Date.now();

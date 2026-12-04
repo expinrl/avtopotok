@@ -176,6 +176,11 @@ export function Sources() {
           </strong>
           {sources.data.proxy.healthy === 0 && ' — пока ни один не отвечает, запросы идут напрямую'}
           .
+          {sources.data.proxySources && sources.data.proxySources.length > 0 && (
+            <>
+              {' '}Через пул ходят: {sources.data.proxySources.map((id) => SOURCE_TITLE[id] ?? id).join(', ')}.
+            </>
+          )}
         </div>
       )}
 

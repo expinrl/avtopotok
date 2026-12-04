@@ -39,6 +39,8 @@ export interface ParsedListing {
 }
 
 export interface SourceConfig {
+  /** Площадки, которые ходят через пул прокси; служебное поле, в настройках источника не хранится. */
+  viaProxy?: boolean;
   enabled: boolean;
   intervalMinutes: number;
   fetchDetails: boolean;

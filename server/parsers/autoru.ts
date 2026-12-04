@@ -551,7 +551,7 @@ export const autoruAdapter: SourceAdapter = {
       log?.('Проверяю браузер (Chromium)…');
       await requireBrowser();
       log?.('Браузер есть. Открываю список объявлений (Авто.ру может показать SmartCaptcha — ждём до 45 с)…');
-      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), log });
+      const { text } = await fetchText(url, { delayMs: requestDelay(cfg), log, viaProxy: cfg.viaProxy === true });
       const items = parseAutoRuSearch(text);
       if (items.length === 0) {
         return { ok: false, status: 'empty', message: 'Страница загружена, но объявления не найдены (структура могла измениться)' };
@@ -581,7 +581,7 @@ export const autoruAdapter: SourceAdapter = {
       if (ctx.signal.aborted) break;
       if (maxItems > 0 && listings.length >= maxItems) break;
       try {
-        const { text } = await fetchText(url, { signal: ctx.signal, delayMs, log: ctx.log });
+        const { text } = await fetchText(url, { signal: ctx.signal, delayMs, log: ctx.log, viaProxy: ctx.config.viaProxy === true });
         const items = parseAutoRuSearch(text);
         pages++;
         for (const item of items) {
@@ -608,7 +608,7 @@ export const autoruAdapter: SourceAdapter = {
   async fetchDetails(ctx: DetailContext): Promise<Partial<ParsedListing> | null> {
     try {
       // Страницы объявлений открываются тем же браузером, что и список (капча уже пройдена).
-      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), log: ctx.log });
+      const { text } = await fetchText(ctx.url, { signal: ctx.signal, delayMs: requestDelay(ctx.config), log: ctx.log, viaProxy: ctx.config.viaProxy === true });
       return parseAutoRuDetail(text) as Partial<ParsedListing> | null;
     } catch (err) {
       if (err instanceof SourceBlockedError) {
