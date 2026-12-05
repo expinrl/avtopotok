@@ -94,7 +94,7 @@ describe('справочник марок Дрома', () => {
     expect(first).toMatch(/^https:\/\/auto\.drom\.ru\/(kazan|moscow)\/kia\/$/);
     expect(second).not.toBe(first);
     // Курсор лежит в конфигурации: именно его runSource сохраняет между запусками.
-    expect(typeof cfg.regionCursor).toBe('number');
+    expect(typeof (cfg as Record<string, unknown>).regionCursor).toBe('number');
   });
 
   it('адрес, отдавший 404, больше не запрашивается', () => {
