@@ -153,4 +153,22 @@ describe('ссылки площадок такими, какие они есть
     expect(regions.map((r) => r.slug)).toEqual(['moscow', 'region22', 'spb']);
     expect(regions.find((r) => r.slug === 'region22')?.name).toBe('Алтайский край');
   });
+
+  it('берёт название отдельной строкой — иначе в справочнике остаётся 43 города', () => {
+    // Разметка страницы `/cities/` Дрома: подпись стоит не в ссылке, а рядом с ней
+    // (`<li><a href="/region76/"></a><span>Ярославская область</span><i>4280</i></li>`).
+    // Раньше такие области считались «без названия» и отбрасывались вместе с городами.
+    const html = `
+      <ul>
+        <li><a href="https://auto.drom.ru/region76/"></a><span>Ярославская область</span><i>4280</i></li>
+        <li><div><a href="https://auto.drom.ru/region50/"><b>Московская область</b></a>20539</div></li>
+        <li><a href="https://auto.drom.ru/moscow/">Москва</a></li>
+      </ul>`;
+    const regions = parseCityIndex(html, /^https?:\/\/(?:www\.)?auto\.drom\.ru\/((?:region\d+)|[a-z0-9_-]+)\/?(?:[?#]|$)/i);
+    expect(regions).toEqual([
+      { slug: 'moscow', name: 'Москва' },
+      { slug: 'region50', name: 'Московская область' },
+      { slug: 'region76', name: 'Ярославская область' },
+    ]);
+  });
 });

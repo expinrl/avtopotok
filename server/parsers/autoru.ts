@@ -17,7 +17,7 @@ import {
   errorMessage,
 } from './http';
 import { parseAutoRuDetail } from './autoru-detail';
-import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
+import { MIN_CATALOG_ENTRIES, catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { browserAvailable } from './browser';
 import { autoruMakeSlug, AUTORU_CITIES, DEFAULT_BRANDS } from './brands';
 import {
@@ -107,16 +107,42 @@ export function brandList(cfg: SourceConfig): string[] {
 }
 
 /**
+ * Города Авто.ру, по которым ходим, пока справочник не собрался.
+ *
+ * Страница `/geo/` открывается только из России и под антиботом, поэтому справочник может
+ * остаться пустым надолго: тогда сбор шёл по «всей России» — то есть по регионам, а в базе
+ * висело три города. Встроенный список — это настоящие адреса Авто.ру (`/<город>/cars/…`),
+ * он покрывает города-миллионники и соседние с ними.
+ */
+export const AUTORU_FALLBACK_CITIES = [
+  'moskva', 'sankt-peterburg', 'novosibirsk', 'ekaterinburg', 'kazan', 'nizhniy-novgorod',
+  'chelyabinsk', 'samara', 'omsk', 'rostov-na-donu', 'ufa', 'krasnoyarsk', 'perm', 'voronezh',
+  'volgograd', 'krasnodar', 'saratov', 'tyumen', 'tolyatti', 'izhevsk', 'barnaul', 'ulyanovsk',
+  'irkutsk', 'habarovsk', 'yaroslavl', 'vladivostok', 'mahachkala', 'tomsk', 'orenburg',
+  'kemerovo', 'novokuznetsk', 'ryazan', 'astrahan', 'naberezhnye-chelny', 'penza', 'lipetsk',
+  'kirov', 'cheboksary', 'tula', 'kaliningrad', 'kursk', 'stavropol', 'ulan-ude', 'tver',
+  'magnitogorsk', 'sochi', 'bryansk', 'ivanovo', 'belgorod', 'surgut', 'vladimir',
+  'nizhniy-tagil', 'arhangelsk', 'chita', 'kaluga', 'smolensk', 'kurgan', 'orel', 'vologda',
+  'saransk', 'yakutsk', 'murmansk', 'tambov', 'sterlitamak', 'groznyy', 'kostroma',
+  'petrozavodsk', 'nizhnevartovsk', 'yoshkar-ola', 'novorossiysk',
+];
+
+/**
  * Города для обхода. Порядок: явный список в настройках → справочник городов площадки
- * (снятый со страницы «города») → регион источника (`region`, по умолчанию вся Россия).
+ * (снятый со страницы «города») → встроенный список → регион источника (`region`).
  */
 export function cityList(cfg: SourceConfig): string[] {
   const configured = (Array.isArray(cfg.cities) ? (cfg.cities as string[]) : [])
     .map((c) => String(c).replace(/[^a-z0-9_-]/gi, '').toLowerCase())
     .filter(Boolean);
+  // Явный список городов — это выбор пользователя, его не расширяем.
   if (configured.length > 0 && !configured.includes('all')) return configured;
   const catalog = loadRegionCatalog('autoru').map((r) => r.slug);
   if (catalog.length > 0) return catalog;
+  // Справочник со страницы собирается не всегда (Авто.ру показывает её только из России),
+  // поэтому пока его нет, идём по встроенному списку городов, а не по «всей России»:
+  // адрес `/<город>/cars/…` — это города, а `rossiya` — регионы.
+  if (AUTORU_FALLBACK_CITIES.length > 0) return AUTORU_FALLBACK_CITIES;
   return [String(cfg.region ?? 'rossiya').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'rossiya'];
 }
 
@@ -481,6 +507,11 @@ export async function refreshRegionCatalog(): Promise<number> {
   const html = await loadPage(REGIONS_URL, 'a[href*="/cars/"]');
   const entries = parseRegionCatalog(html, REGION_LINK);
   if (entries.length === 0) throw new Error('В справочнике городов авто.ру не нашлось городов');
+  // Неполный разбор не должен затирать рабочий справочник (сохранение — полная замена).
+  const saved = loadRegionCatalog('autoru').length;
+  if (entries.length < MIN_CATALOG_ENTRIES && saved > entries.length) {
+    throw new Error(`страница отдала ${entries.length} городов — справочник не перезаписан`);
+  }
   return saveCatalog('autoru', 'region', entries);
 }
 
@@ -526,12 +557,17 @@ async function prepareCatalogs(ctx: ParseContext): Promise<void> {
 
   if (wantsCities) {
     const saved = loadRegionCatalog('autoru').length;
-    if (saved === 0) {
+    // Как и у Авито: пересобираем не только пустой справочник, но и устаревший (раз в сутки).
+    if (saved === 0 || catalogStale('autoru', 24 * 7)) {
       try {
         const count = await refreshRegionCatalog();
         ctx.log(`Справочник городов Авто.ру: ${count}`);
       } catch (err) {
-        ctx.log(`Справочник городов Авто.ру недоступен (${errorMessage(err)}), обходим «${cfg.region ?? 'rossiya'}»`);
+        ctx.log(
+          saved > 0
+            ? `Справочник городов Авто.ру не обновлён (${errorMessage(err)}), используем сохранённый: ${saved}`
+            : `Справочник городов Авто.ру недоступен (${errorMessage(err)}), идём по встроенному списку городов: ${AUTORU_FALLBACK_CITIES.length}`,
+        );
       }
     } else {
       ctx.log(`Справочник городов Авто.ру из базы: ${saved}`);

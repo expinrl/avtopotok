@@ -147,6 +147,14 @@ export const SERVICE_SLUGS = new Set([
   'check', 'trusted', 'premium', 'sale', 'used', 'new',
 ]);
 
+/**
+ * Сколько записей минимум должно прийти со страницы справочника, чтобы им можно было
+ * заменить сохранённый. Сохранение — это полная замена, поэтому один неудачный разбор
+ * (пустая ссылка, другой шаблон страницы, обрезанный ответ прокси) затирал справочник:
+ * у Дрома оставалось 43 записи вместо 152, и сбор шёл по неполному списку.
+ */
+export const MIN_CATALOG_ENTRIES = 20;
+
 /** Название города в адресе: `moskva` → `Москва`. */
 function titleCaseCity(slug: string): string {
   return slug.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -232,6 +240,33 @@ export function catalogFetchedAt(source: string, kind: 'make' | 'region' = 'make
 }
 
 /**
+ * Был ли у записи человеческое название на странице площадки.
+ *
+ * У Дрома в справочнике городов все подписи русские («Ярославская область»), и запись
+ * с названием, равным slug'у (`moscow`), — это не «плохой разбор», а нормальный город,
+ * название которого площадка подписала латиницей. Панель же считала такие записи
+ * «снятыми не со страницы каталога» и показывала оранжевое предупреждение на 84 записи.
+ */
+export function hasReadableName(entry: { slug: string; name: string }): boolean {
+  const name = entry.name.trim();
+  if (!name) return false;
+  if (/[а-яё]/i.test(name)) return true;
+  // Латиница — только если число слов совпадает со slug'ом: тогда это подпись вида
+  // «Alfa Romeo» для `alfa_romeo`. Просто `moscow` названием не считается...
+  // ...но и ошибкой разбора — тоже: так подписаны короткие адреса Москвы и Петербурга.
+  return name.toLowerCase().replace(/[-_]/g, ' ') === entry.slug.toLowerCase().replace(/[-_]/g, ' ');
+}
+
+/**
+ * Сколько записей справочника остались без человеческого названия — но только те,
+ * в которых это действительно потеря: латиница без совпадения со slug'ом
+ * (`moskva` → `Mos2`). Такие записи и правда снимаются не со страницы каталога.
+ */
+export function unnamedEntries(entries: { slug: string; name: string }[]): { slug: string; name: string }[] {
+  return entries.filter((entry) => !hasReadableName(entry) && !/[а-яё]/i.test(entry.name));
+}
+
+/**
  * Список городов по разметке «название → ссылка» (так устроены страницы выбора города
  * у Авито и Дрома): ссылка вида `/moskva`, рядом человеческое название. Ссылка с той же
  * подписью, что и slug, названием не считается — иначе в справочник попадёт `moskva`.
@@ -247,7 +282,15 @@ export function parseCityIndex(html: string, linkPattern: RegExp, latin = false)
     if (!match) return;
     const slug = match[1].toLowerCase();
     if (!slug || slug.length > 40 || SERVICE_SLUGS.has(slug)) return;
-    const text = cleanName(node.text(), 60);
+    // У Дрома название стоит не в ссылке, а отдельной строкой: `<a href="/region76/"><b>Ярославская
+    // область</b></a>` или `<a href="/region76/">Ярославская область</a>` — в обоих случаях текст есть.
+    // Но в мобильной разметке ссылка бывает пустой («карточка с числом объявлений»), и тогда
+    // название терялось: 43 города вместо 85. Поэтому берём текст ссылки, а если он пуст —
+    // соседний текст строки, в которой стоит ссылка.
+    const inline = cleanName(node.text(), 60);
+    // В строке рядом с подписью стоит число объявлений: «Ярославская область4280».
+    const row = cleanName(node.closest('li, tr, div, p').text(), 60)?.replace(/\s*\d+$/, '').trim();
+    const text = inline ?? (row || null);
     const cyrillic = text && /[а-яё]/i.test(text);
     const name = cyrillic ? (text as string) : FOREIGN_CITY.test(slug) ? titleCaseCity(slug) : '';
     if (!name) return;

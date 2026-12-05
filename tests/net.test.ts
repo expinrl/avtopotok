@@ -26,7 +26,9 @@ describe('ProxyPool', () => {
     const first = pool.pick('auto.drom.ru')!;
     expect(pool.pick('auto.drom.ru')).toBe(first); // тот же хост — тот же прокси
     pool.report(first, false);
-    expect(pool.healthy).toBe(2);
+    // Отказ площадки не делает выход недоступным: туннель жив, адрес пробуется снова.
+    // Раньше здесь было 2, и панель показывала «доступно 0 из 2» при живых туннелях.
+    expect(pool.healthy).toBe(3);
 
     const second = pool.pick('auto.drom.ru')!;
     expect(second).not.toBe(first);
@@ -202,8 +204,11 @@ describe('отказ площадки не убивает живой выход'
     expect(pool.healthy).toBe(2);
 
     for (const url of ['http://a:1', 'http://b:2']) pool.report(url, false, 'site');
-    expect(pool.healthy).toBe(0); // для сбора сейчас не годен ни один
-    expect(pool.snapshot().every((entry) => entry.tunnel)).toBe(true); // но туннель жив
+    // Живые выходы остаются доступными: площадка отказала, но туннель встаёт.
+    // Именно из-за прежнего «здесь 0, а туннель жив у всех» панель и противоречила себе.
+    expect(pool.healthy).toBe(2);
+    expect(pool.snapshot().every((entry) => entry.tunnel)).toBe(true); // туннель жив
+    expect(pool.snapshot().every((entry) => !entry.site)).toBe(true); // но площадка отказала
 
     // Повтор запроса всё равно уходит через выход, а не в тупик «прокси нет».
     expect(pool.pick('www.avito.ru')).not.toBeNull();

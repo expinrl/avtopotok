@@ -13,7 +13,7 @@ import {
   type RateLimitOptions,
 } from './http';
 import { getKnownListingUrls } from '../db/repo';
-import { SERVICE_SLUGS, catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseCityIndex, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
+import { MIN_CATALOG_ENTRIES, SERVICE_SLUGS, catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseCityIndex, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { dromMakeSlug, DEFAULT_BRANDS } from './brands';
 import { cleanText, extractJsonLd, loadHtml, pickLargestFromSrcset, textWithBreaks } from './html';
 import {
@@ -474,6 +474,11 @@ export async function refreshRegionCatalog(): Promise<number> {
   const html = await loadDromPage(REGIONS_URL);
   const entries = parseDromCatalog(html, 'region') as { slug: string; name: string }[];
   if (entries.length === 0) throw new Error('В справочнике городов Дрома не нашлось городов');
+  // Частично разобранная страница не должна затирать рабочий справочник: сохранение —
+  // это полная замена, и один неудачный разбор оставлял в базе 43 записи вместо 85.
+  if (entries.length < MIN_CATALOG_ENTRIES) {
+    throw new Error(`Страница городов Дрома отдала ${entries.length} записей — справочник не перезаписан`);
+  }
   return saveCatalog('drom', 'region', entries);
 }
 

@@ -21,6 +21,7 @@ import { parseImport } from '../services/importer';
 import { addSseClient, sseClientCount } from '../services/events';
 import {
   getAdapter,
+  getSourceConfig,
   getSourceAvailability,
   getSourceLogs,
   isRunning,
@@ -32,9 +33,10 @@ import {
 } from '../parsers/registry';
 import { formatLogEntry } from '../parsers/logs';
 import { config } from '../config';
-import { proxyPoolStatus } from '../parsers/net';
+import { proxyPoolStatus, recheckProxies } from '../parsers/net';
 import { checkSubscriptionFile, refreshVpnNow, vpnState, xrayPath } from '../parsers/vpn-manager';
-import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog } from '../parsers/catalog';
+import type { SourceConfig } from '../parsers/types';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, unnamedEntries } from '../parsers/catalog';
 import * as dromCatalog from '../parsers/drom';
 import * as avitoCatalog from '../parsers/avito';
 import * as autoruCatalog from '../parsers/autoru';
@@ -283,6 +285,20 @@ apiRouter.get('/sources', (_req, res) => {
   });
 });
 
+/**
+ * Перепроверить пул прокси сейчас, не дожидаясь фонового цикла. Кнопка в панели:
+ * человек видит «доступно 0 из 2», хотя туннель встаёт, — и должен иметь возможность
+ * обновить цифры сам, а не ждать и не перезапускать сервер.
+ */
+apiRouter.post('/proxy/recheck', async (_req, res) => {
+  try {
+    const result = await recheckProxies();
+    res.json({ ...result, status: proxyPoolStatus() });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
 // Справочники площадок: марки и города, снятые со страниц самих площадок.
 // Ими пользуется обход объявлений: сначала справочник, потом запросы по нему.
 const CATALOGS = {
@@ -305,6 +321,15 @@ function catalogSource(value: unknown): CatalogSource | null {
   return typeof value === 'string' && value in CATALOGS ? (value as CatalogSource) : null;
 }
 
+/** Сколько городов пойдёт в обход с этой площадки — по тому же правилу, что и в парсере. */
+function catalogCitiesInUse(id: CatalogSource, cfg: SourceConfig): number {
+  // У Дрома пустой справочник означает адрес без города (`''`) — это «вся страна», а не
+  // «ни одного города», поэтому так и считаем: список с пустой строкой = один обход.
+  if (id === 'drom') return dromCatalog.regionList(cfg).filter(Boolean).length;
+  if (id === 'autoru') return autoruCatalog.cityList(cfg).length;
+  return avitoCatalog.regionList(cfg).filter((city) => city !== 'all').length;
+}
+
 /** Справочники одной площадки (или всех, если площадка не указана). */
 function catalogState(source?: CatalogSource) {
   const sources = source ? [source] : (Object.keys(CATALOGS) as CatalogSource[]);
@@ -318,6 +343,17 @@ function catalogState(source?: CatalogSource) {
       makesFetchedAt: catalogFetchedAt(id, 'make'),
       regionsFetchedAt: catalogFetchedAt(id, 'region'),
       sampleMakes: makes.slice(0, 20).map((m) => m.slug),
+      // Сколько городов реально пойдёт в обход: справочник со страницы, а если он пуст —
+      // встроенный список. Без этого «городов: 3» выглядело как «собираем три города»,
+      // хотя сбор шёл по всей стране.
+      ...(() => {
+        try {
+          const cfg = getSourceConfig(id);
+          return { citiesInUse: catalogCitiesInUse(id, cfg) };
+        } catch {
+          return { citiesInUse: null as number | null };
+        }
+      })(),
       // Откуда справочник: адрес страницы, с которой он снимается. По нему видно, что
       // «марки» не собираются со страницы объявлений.
       makesUrl: CATALOG_URLS[id]?.make ?? null,
@@ -330,17 +366,43 @@ function catalogState(source?: CatalogSource) {
  * Что не так с сохранённым справочником. Список должен отвечать на вопрос «почему сбор идёт
  * не туда», а не только показывать число записей: так в «марках» Дрома годами жили города.
  */
-function catalogProblems(id: CatalogSource): string[] {
-  const problems: string[] = [];
+type CatalogNote = { text: string; level: 'info' | 'warn' };
+
+function catalogProblems(id: CatalogSource): CatalogNote[] {
+  const problems: CatalogNote[] = [];
   const makes = loadMakeCatalog(id);
   const regions = loadRegionCatalog(id);
-  if (makes.length === 0) problems.push('марки не собраны — обход идёт по встроенному списку');
-  if (regions.length === 0) problems.push('города не собраны — обход идёт по всей стране одним списком');
-  // Название, совпадающее со slug'ом, — признак того, что справочник снят со страницы,
-  // где рядом со ссылкой нет человеческого названия (так было с Авито и со списком городов).
-  const raw = [...makes, ...regions].filter((row) => row.name.toLowerCase() === row.slug.toLowerCase());
-  if (raw.length > 0) {
-    problems.push(`${raw.length} записей без названия (сняты не со страницы каталога) — пересоберите справочник`);
+  // Пустой справочник — это не поломка: он собирается при первом запуске. Поэтому
+  // «не собраны» — спокойная строка, а не оранжевое предупреждение.
+  if (makes.length === 0) problems.push({ text: 'марки ещё не собраны — пока идёт встроенный список', level: 'info' });
+  if (regions.length === 0) {
+    const cities = (() => {
+      try {
+        return catalogCitiesInUse(id, getSourceConfig(id));
+      } catch {
+        return 0;
+      }
+    })();
+    problems.push({
+      text:
+        cities > 0
+          ? `города ещё не собраны — пока обход по встроенному списку (${cities})`
+          : 'города ещё не собраны — пока обход по всей стране одним списком',
+      level: 'info',
+    });
+  }
+  // Настоящая проблема — только запись, у которой названия нет вовсе (пустое или
+  // нечитаемая латиница). «Название = slug» — это нормальные `moscow`/`spb` у Дрома и
+  // подписи вида «Alfa Romeo» у Авито: такие записи рабочие, предупреждать о них незачем.
+  const unnamed = unnamedEntries([...makes, ...regions]);
+  if (unnamed.length > 0) {
+    problems.push({
+      text: `${unnamed.length} записей без названия (например, ${unnamed
+        .slice(0, 3)
+        .map((row) => row.slug)
+        .join(', ')}) — пересоберите справочник`,
+      level: 'warn',
+    });
   }
   return problems;
 }
@@ -359,11 +421,12 @@ apiRouter.get('/catalog', (req, res) => {
     return;
   }
   // `?problems=1` — почему справочник мог собраться неправильно (для панели в интерфейсе).
-  const problems: { source: string; text: string }[] = (source ? [source] : (Object.keys(CATALOGS) as CatalogSource[]))
-    .flatMap((id) => catalogProblems(id).map((text) => ({ source: id as string, text })));
+  const problems: { source: string; text: string; level: 'info' | 'warn' }[] = (
+    source ? [source] : (Object.keys(CATALOGS) as CatalogSource[])
+  ).flatMap((id) => catalogProblems(id).map((note) => ({ source: id as string, ...note })));
   // База, которая была пересоздана из-за повреждения, — тоже причина «всё пусто».
   const dbNotice = takeDbNotice();
-  if (dbNotice) problems.push({ source: 'db', text: dbNotice });
+  if (dbNotice) problems.push({ source: 'db', text: dbNotice, level: 'warn' });
   res.json({ items: catalogState(source ?? undefined), problems });
 });
 

@@ -21,7 +21,7 @@ import { hasHttpProxy } from './net';
 import { browserAvailable } from './browser';
 import { avitoMakeSlug, DEFAULT_BRANDS } from './brands';
 import { absoluteUrl, cleanText, extractJsonLd, extractWindowJson, findObjects, loadHtml, pickLargestFromSrcset } from './html';
-import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseCityIndex, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
+import { MIN_CATALOG_ENTRIES, catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseCityIndex, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { listingsFromJsonLd, listingFromSchemaOrg, toImages, toIsoDate, toNumber } from './schemaorg';
 import {
   normalizeBodyType,
@@ -132,6 +132,11 @@ export async function refreshRegionCatalog(): Promise<number> {
   for (const entry of parseRegionCatalog(normalized, REGION_LINK)) if (!bySlug.has(entry.slug)) bySlug.set(entry.slug, entry);
   const entries = [...bySlug.values()].filter((e) => !AVITO_NOT_A_CITY.has(e.slug));
   if (entries.length === 0) throw new Error('В справочнике городов Авито не нашлось городов');
+  // Неполный разбор не должен затирать рабочий справочник (сохранение — полная замена).
+  const saved = loadRegionCatalog('avito').length;
+  if (entries.length < MIN_CATALOG_ENTRIES && saved > entries.length) {
+    throw new Error(`страница отдала ${entries.length} городов — справочник не перезаписан`);
+  }
   return saveCatalog('avito', 'region', entries);
 }
 

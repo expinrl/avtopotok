@@ -34,6 +34,13 @@ export interface VpnCheck {
   file?: string | null;
 }
 
+/** Замечание к справочнику: `info` — обычное пояснение, `warn` — то, что надо исправить. */
+export interface CatalogNote {
+  source: string;
+  text: string;
+  level?: 'info' | 'warn';
+}
+
 export interface CatalogState {
   source: string;
   makes: number;
@@ -41,6 +48,11 @@ export interface CatalogState {
   makesFetchedAt: string | null;
   regionsFetchedAt: string | null;
   sampleMakes: string[];
+  /**
+   * Сколько городов реально пойдёт в обход: из справочника, а если он пуст — из встроенного
+   * списка. Иначе «городов: 3» читается как «собираем три города», хотя это не так.
+   */
+  citiesInUse?: number | null;
   /** Страницы площадки, с которых снимаются справочники марок и городов. */
   makesUrl?: string | null;
   regionsUrl?: string | null;
@@ -235,13 +247,27 @@ export const api = {
     proxy: {
       total: number;
       healthy: number;
-      proxies: { url: string; ok: boolean; note?: string; tunnel?: boolean; site?: boolean }[];
+      /** Когда пул проверяли в последний раз (0 — ещё не проверяли). */
+      checkedAt?: number;
+      proxies: {
+        url: string;
+        ok: boolean;
+        note?: string;
+        tunnel?: boolean;
+        site?: boolean;
+        checkedAt?: number;
+      }[];
     };
     vpn?: VpnState;
     /** Площадки, которые ходят через пул прокси (PROXY_FOR_SOURCES). */
     proxySources?: string[];
   }> {
     return get('/api/sources', signal);
+  },
+
+  /** Перепроверить пул прокси сейчас (кнопка «Проверить» в панели). */
+  recheckProxy(): Promise<{ total: number; healthy: number; status: unknown }> {
+    return send('/api/proxy/recheck', 'POST');
   },
 
   /** Российские выходы из бесплатных VPN-подписок (сервер/парсеры/vpn-manager.ts). */

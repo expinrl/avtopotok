@@ -50,9 +50,12 @@ export function parseProxyList(raw: string | null | undefined): string[] {
 export interface ProxyState {
   url: string;
   /**
-   * Годен ли выход для работы. Ставится false и проверкой туннеля, и отказом площадки:
-   * раньше отказ Авито («проблема с IP») сразу выкидывал живой выход из пула — и запрос
-   * падал с «нет доступных российских прокси», хотя туннель у тех же адресов вставал.
+   * Годен ли выход: встаёт ли через него туннель до площадки.
+   *
+   * Раньше здесь учитывался и отказ площадки, и выходило противоречие: панель писала
+   * «доступно 0 из 2», а рядом — «туннель встаёт у 2». При этом пул продолжал этими
+   * адресами пользоваться. Теперь `ok` — это живость выхода; отказ площадки виден
+   * отдельным полем `site` и сам по себе не делает выход недоступным.
    */
   ok: boolean;
   failures: number;
@@ -89,8 +92,9 @@ export class ProxyPool {
     return this.entries.length;
   }
 
+  /** Выходы, через которые встаёт туннель до площадки (или она уже ответила без отказа). */
   get healthy(): number {
-    return this.entries.filter((e) => e.ok).length;
+    return this.entries.filter((e) => e.tunnel || e.site || e.ok).length;
   }
 
   snapshot(): ProxyState[] {
@@ -99,8 +103,8 @@ export class ProxyPool {
 
   /**
    * Прокси для хоста. Порядок предпочтений:
-   *   1. уже работавший на этой площадке,
-   *   2. живой по туннелю, но площадкой ещё не отвергнутый (например, сайт не проверялся),
+   *   1. уже работавший на этой площадке (и не получавший от неё отказа),
+   *   2. живой по туннелю и ещё не отвергнутый площадкой (например, сайт не проверялся),
    *   3. остальные живые — в том числе те, что когда-то получили отказ: отказ часто бывает
    *      временным, и лучше попробовать такой выход ещё раз, чем сообщить «прокси нет».
    * `exclude` — уже испробованные в этом запросе.
@@ -110,7 +114,10 @@ export class ProxyPool {
     const usable = (entry: ProxyState) => !exclude?.has(entry.url);
     const current = this.sticky.get(host);
     const currentEntry = current ? this.entries.find((e) => e.url === current) : undefined;
-    if (currentEntry?.ok && usable(currentEntry)) return currentEntry.url;
+    // Адрес, которому площадка только что отказала (failures > 0 при site = false),
+    // закреплённым не считается: иначе хост продолжал бы ходить в тот же отказ.
+    const usableForSite = (entry: ProxyState) => entry.site || entry.failures === 0;
+    if (currentEntry?.ok && usable(currentEntry) && usableForSite(currentEntry)) return currentEntry.url;
 
     const tiers: ((entry: ProxyState) => boolean)[] = [
       (entry) => entry.site && entry.tunnel,
@@ -168,9 +175,9 @@ export class ProxyPool {
       return;
     }
     // Площадка отказала (капча, «проблема с IP», 429): туннель при этом живой.
-    // Выход не выкидываем — он ещё поработает, когда площадка остынет.
+    // Выход не выкидываем и не считаем мёртвым — он ещё поработает, когда площадка остынет.
     entry.site = false;
-    entry.ok = false;
+    entry.ok = entry.tunnel;
   }
 
   /** Описание проверки адреса (для журнала: почему выход признан недоступным). */
@@ -178,6 +185,28 @@ export class ProxyPool {
 
   note(url: string): string {
     return this.notes.get(url) ?? '';
+  }
+
+  /**
+   * Принудительная проверка адресов (например, по кнопке в панели): без ожидания
+   * десятиминутного срока. Возвращает число изменившихся статусов.
+   */
+  async recheck(urls?: string[]): Promise<number> {
+    const targets = urls ? this.entries.filter((e) => urls.includes(e.url)) : this.entries;
+    let changed = 0;
+    await Promise.all(
+      targets.map(async (entry) => {
+        const was = entry.tunnel;
+        const ok = await this.check(entry.url);
+        this.notes.set(entry.url, ok ? 'Авито отвечает по туннелю' : 'выход не пропускает до Авито');
+        entry.tunnel = ok;
+        entry.ok = ok;
+        if (!ok) entry.site = false;
+        entry.checkedAt = Date.now();
+        if (ok !== was) changed += 1;
+      }),
+    );
+    return changed;
   }
 
   /** Проверяет недоступные и давно не проверявшиеся прокси; возвращает число смен статуса. */
@@ -191,12 +220,8 @@ export class ProxyPool {
         const ok = await this.check(entry.url);
         this.notes.set(entry.url, ok ? 'Авито отвечает по туннелю' : 'выход не пропускает до Авито');
         entry.tunnel = ok;
-        if (ok) {
-          entry.ok = true;
-        } else {
-          entry.ok = false;
-          entry.site = false;
-        }
+        entry.ok = ok;
+        if (!ok) entry.site = false;
         entry.checkedAt = Date.now();
         if (ok !== was) changed += 1;
       }),
@@ -394,13 +419,32 @@ function mask(url: string): string {
  * если его ещё не было, и новые адреса сразу проверяются.
  */
 export async function updateProxyList(urls: string[]): Promise<{ total: number; healthy: number }> {
-  if (urls.length === 0 && !pool) return { total: 0, healthy: 0 };
+  if (urls.length === 0) {
+    // Список опустел (выходы умерли) — пул тоже должен опустеть, иначе он навсегда
+    // остаётся в состоянии «0 из 2» с мёртвыми адресами.
+    if (pool) pool.setUrls([]);
+    return { total: 0, healthy: 0 };
+  }
   if (!pool) pool = new ProxyPool(urls);
   else pool.setUrls(urls);
-  await pool.refresh();
+
+  // Только что появившиеся адреса (новые выходы VPN) не должны ждать следующего цикла:
+  // проверяем все непроверенные, а не только те, что «давно не проверялись».
+  const fresh = pool.snapshot().some((e) => e.checkedAt === 0);
+  if (fresh) await pool.recheck();
+  else await pool.refresh();
+
   const result = { total: pool.size, healthy: pool.healthy };
   log(poolSummary());
   return result;
+}
+
+/** Ручная проверка адресов пула (кнопка «Проверить» в панели). */
+export async function recheckProxies(): Promise<{ total: number; healthy: number }> {
+  if (!pool) return { total: 0, healthy: 0 };
+  await pool.recheck();
+  log(poolSummary());
+  return { total: pool.size, healthy: pool.healthy };
 }
 
 /**
@@ -438,18 +482,23 @@ export function proxyPoolUrls(): string[] {
 export function proxyPoolStatus(): {
   total: number;
   healthy: number;
-  proxies: { url: string; ok: boolean; note: string; tunnel: boolean; site: boolean }[];
+  checkedAt: number;
+  proxies: { url: string; ok: boolean; note: string; tunnel: boolean; site: boolean; checkedAt: number }[];
 } {
-  if (!pool) return { total: 0, healthy: 0, proxies: [] };
+  if (!pool) return { total: 0, healthy: 0, checkedAt: 0, proxies: [] };
+  const entries = pool.snapshot();
   return {
     total: pool.size,
     healthy: pool.healthy,
-    proxies: pool.snapshot().map((e) => ({
+    // Когда пул проверяли в последний раз: по панели видно, свежие ли цифры.
+    checkedAt: entries.reduce((max, e) => Math.max(max, e.checkedAt), 0),
+    proxies: entries.map((e) => ({
       url: mask(e.url),
       ok: e.ok,
       note: pool?.note(e.url) ?? '',
       tunnel: e.tunnel,
       site: e.site,
+      checkedAt: e.checkedAt,
     })),
   };
 }

@@ -96,10 +96,11 @@ describe('ProxyPool.setUrls', () => {
     expect(pool.snapshot()).toEqual([
       {
         url: 'http://1.1.1.1:1',
-        ok: false,
+        // Отказ площадки не делает выход мёртвым: туннель жив, адрес под капчей/IP-блоком.
+        // Раньше здесь было ok: false — и панель писала «доступно 0 из 2» при живых туннелях.
+        ok: true,
         failures: 1,
         checkedAt: expect.any(Number),
-        // Отказ площадки: туннель жив, но адрес под капчей/IP-блоком.
         tunnel: true,
         site: false,
       },
@@ -116,7 +117,8 @@ describe('ProxyPool.setUrls', () => {
 
     pool.setUrls(['http://1.1.1.1:1', 'http://127.0.0.1:20123']);
     expect(pool.size).toBe(2);
-    expect(pool.healthy).toBe(0);
+    // Живой по туннелю адрес считается доступным, даже если площадка ему только что отказала.
+    expect(pool.healthy).toBe(1);
     // Отвергнутый площадкой выход всё равно пробуем: отказ часто временный, а «прокси нет» —
     // это тупик, из которого сбор не выходит до следующего цикла проверки.
     expect(pool.pick('www.avito.ru')).toBe('http://1.1.1.1:1');

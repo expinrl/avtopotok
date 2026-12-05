@@ -141,10 +141,20 @@ function clampNumber(key: string, value: number): number {
  * деталей за запуск. Здесь поле поднимается до нового значения, только если пользователь его
  * не менял сам (оно равно старому значению по умолчанию).
  */
-/** Было 20 деталей за запуск — станет 100 у Авито и 60 у Дрома. */
+/**
+ * Было 20 деталей за запуск — станет 100 у Авито и 60 у Дрома. У Авто.ру был список
+ * из шести городов по умолчанию: он и остался в настройках, поэтому справочник городов
+ * не собирался, а сбор ходил по трём городам. Теперь города — по справочнику площадки.
+ */
 const DEFAULTS_RAISED: Record<string, Record<string, { from: unknown; to: unknown }>> = {
   avito: { maxDetailsPerRun: { from: 20, to: 100 } },
   drom: { maxDetailsPerRun: { from: 20, to: 60 } },
+  autoru: {
+    cities: {
+      from: ['moskva', 'sankt-peterburg', 'ekaterinburg', 'novosibirsk', 'kazan', 'krasnodar'],
+      to: ['all'],
+    },
+  },
 };
 
 function applyRaisedDefaults(adapter: SourceAdapter, saved: SourceConfig): boolean {

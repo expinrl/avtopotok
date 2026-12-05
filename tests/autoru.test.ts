@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { SourceConfig } from '../server/parsers/types';
-import { buildSearchUrls, parseAutoRuSearch, splitGeneration } from '../server/parsers/autoru';
+import { AUTORU_FALLBACK_CITIES, buildSearchUrls, parseAutoRuSearch, splitGeneration } from '../server/parsers/autoru';
 
 const search = readFileSync(new URL('./fixtures/autoru-search.html', import.meta.url), 'utf8');
 
@@ -115,11 +115,15 @@ describe('buildSearchUrls', () => {
     for (const url of urls) expect(url).not.toContain('?');
   });
 
-  it('заменяет адреса марок и берёт регион, если города не заданы', () => {
-    expect(buildSearchUrls({ ...baseConfig, brands: ['lada', 'mercedes-benz'], region: 'rossiya', maxBrandsPerRun: 5 }, false)).toEqual([
-      'https://auto.ru/rossiya/cars/vaz/used/',
-      'https://auto.ru/rossiya/cars/mercedes/used/',
-    ]);
+  it('заменяет адреса марок и идёт по городам, если справочник не собран', () => {
+    // Раньше без городов сбор шёл на `/rossiya/…`, то есть по регионам: в справочнике
+    // оставалось три города, и объявления приходили не из городов. Теперь берётся
+    // встроенный список городов Авто.ру.
+    const urls = buildSearchUrls({ ...baseConfig, brands: ['lada', 'mercedes-benz'], region: 'rossiya', maxBrandsPerRun: 5 }, false);
+    expect(urls[0]).toBe('https://auto.ru/moskva/cars/vaz/used/');
+    expect(urls[1]).toBe('https://auto.ru/moskva/cars/mercedes/used/');
+    expect(urls.length).toBe(AUTORU_FALLBACK_CITIES.length * 2);
+    expect(urls.some((url) => url.includes('/rossiya/'))).toBe(false);
   });
 
   it('продолжает ротацию марок, в том числе после перезапуска процесса', async () => {

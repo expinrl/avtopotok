@@ -15,7 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { SourceStatus } from '../../shared/types';
-import { api, type CatalogState, type LogEntry, type ProbeResult, type VpnState } from '../api';
+import { api, type CatalogNote, type CatalogState, type LogEntry, type ProbeResult, type VpnState } from '../api';
 import { formatDateTime, relativeTime } from '../lib/format';
 import { LoadingBlock } from '../components/ui';
 
@@ -165,6 +165,12 @@ export function Sources() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
   });
 
+  // Перепроверка пула по кнопке: цифры «доступно» должны обновляться, а не застывать.
+  const proxyRecheck = useMutation({
+    mutationFn: () => api.recheckProxy(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
+  });
+
   const catalogs = useQuery({ queryKey: ['catalogs'], queryFn: () => api.catalogs() });
 
   if (sources.isLoading) return <LoadingBlock text="Загружаем источники…" />;
@@ -186,36 +192,13 @@ export function Sources() {
       </div>
 
       {sources.data && sources.data.proxy.total > 0 && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-          Запросы к площадкам идут через пул прокси: доступно{' '}
-          <strong className={sources.data.proxy.healthy > 0 ? 'text-emerald-700' : 'text-rose-600'}>
-            {sources.data.proxy.healthy} из {sources.data.proxy.total}
-          </strong>
-          {sources.data.proxy.healthy === 0 &&
-            (sources.data.proxy.proxies.some((p) => p.tunnel) ? (
-              <> — туннель встаёт у {sources.data.proxy.proxies.filter((p) => p.tunnel).length}, но площадка
-                им сейчас отказывает (капча или «проблема с IP»); такие выходы пробуются снова при каждом запросе.</>
-            ) : (
-              ' — ни один не отвечает, запросы идут напрямую.'
-            ))}
-          {sources.data.proxy.proxies.some((p) => !p.ok && p.note) && (
-            <>
-              {' '}
-              Проверка — туннель до Авито; не отвечают:{' '}
-              {sources.data.proxy.proxies
-                .filter((p) => !p.ok && p.note)
-                .slice(0, 4)
-                .map((p) => `${p.url.replace(/^https?:\/\//, '')} (${p.note})`)
-                .join(', ')}
-              .
-            </>
-          )}
-          {sources.data.proxySources && sources.data.proxySources.length > 0 && (
-            <>
-              {' '}Через пул ходят: {sources.data.proxySources.map((id) => SOURCE_TITLE[id] ?? id).join(', ')}.
-            </>
-          )}
-        </div>
+        <ProxyPanel
+          proxy={sources.data.proxy}
+          sources={sources.data.proxySources ?? []}
+          onRecheck={() => proxyRecheck.mutate()}
+          rechecking={proxyRecheck.isPending}
+          error={proxyRecheck.isError ? (proxyRecheck.error as Error).message : null}
+        />
       )}
 
       {/* Справочники и выходы — информационные блоки: информации в них меньше, чем
@@ -281,10 +264,99 @@ function hostPath(url: string): string {
 }
 
 /**
+ * Пул прокси: через какие адреса идут запросы к площадкам и живые ли они.
+ *
+ * Раньше здесь было «доступно 0 из 2», хотя рядом же стояло «туннель встаёт у 2»:
+ * счётчик считал отказы площадки за смерть выхода, а обновить цифры было нечем —
+ * только ждать фонового цикла или перезапускать сервер. Теперь видно, когда проверяли
+ * в последний раз, и есть кнопка «Проверить сейчас».
+ */
+function ProxyPanel({
+  proxy,
+  sources,
+  onRecheck,
+  rechecking,
+  error,
+}: {
+  proxy: {
+    total: number;
+    healthy: number;
+    checkedAt?: number;
+    proxies: { url: string; ok: boolean; note?: string; tunnel?: boolean; site?: boolean; checkedAt?: number }[];
+  };
+  sources: string[];
+  onRecheck: () => void;
+  rechecking: boolean;
+  error: string | null;
+}) {
+  const alive = proxy.proxies.filter((p) => p.tunnel || p.site || p.ok).length;
+  const refused = proxy.proxies.filter((p) => (p.tunnel || p.ok) && !p.site && p.note);
+  const dead = proxy.proxies.filter((p) => !p.tunnel && !p.ok);
+  const checked = proxy.checkedAt ? formatDateTime(new Date(proxy.checkedAt).toISOString()) : null;
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-4 py-4 text-sm shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 font-semibold text-slate-900">
+          <Radio className="h-4 w-4 text-indigo-600" />
+          Пул прокси
+        </div>
+        <div className="flex items-center gap-3">
+          {checked && <span className="text-xs text-slate-500">проверено {checked}</span>}
+          <button type="button" className="btn-secondary" onClick={onRecheck} disabled={rechecking}>
+            <RefreshCw className={rechecking ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+            Проверить сейчас
+          </button>
+        </div>
+      </div>
+
+      <p className="mt-1 text-slate-600">
+        Запросы к площадкам идут через пул: живых выходов{' '}
+        <strong className={alive > 0 ? 'text-emerald-700' : 'text-rose-600'}>
+          {alive} из {proxy.total}
+        </strong>
+        {sources.length > 0 && <> · через пул ходят: {sources.map((id) => SOURCE_TITLE[id] ?? id).join(', ')}</>}
+        {alive === 0 && ' — все адреса не отвечают, запросы идут напрямую.'}
+      </p>
+
+      {/* Каждый адрес своей строкой: видно, что именно проверяли и с каким итогом,
+          а не общую фразу «не отвечают 127.0.0.1:37186 (Авито отвечает по туннелю)». */}
+      <ul className="mt-2 space-y-1 text-xs">
+        {proxy.proxies.map((item) => {
+          const ok = item.tunnel || item.site || item.ok;
+          return (
+            <li key={item.url} className="flex flex-wrap items-baseline gap-x-2 rounded-lg bg-slate-50 px-2 py-1.5">
+              <span className="font-mono text-[11px] text-slate-700">{item.url.replace(/^https?:\/\//, '')}</span>
+              <span className={ok ? 'text-emerald-700' : 'text-rose-600'}>
+                {ok ? (item.site ? 'работает' : 'туннель есть') : 'не отвечает'}
+              </span>
+              {item.note && <span className="text-slate-500">{item.note}</span>}
+            </li>
+          );
+        })}
+      </ul>
+
+      {refused.length > 0 && (
+        <p className="mt-2 text-xs text-amber-700">
+          Площадка отказала {refused.length} из {proxy.total} (капча или «проблема с IP») — такие выходы
+          пробуются снова при каждом запросе.
+        </p>
+      )}
+      {dead.length > 0 && (
+        <p className="mt-1 text-xs text-slate-500">
+          Не отвечают: {dead.map((p) => p.url.replace(/^https?:\/\//, '')).join(', ')}.
+        </p>
+      )}
+      {error && <p className="mt-2 text-rose-600">Не удалось проверить: {error}</p>}
+    </div>
+  );
+}
+
+/**
  * Справочники площадок: марки и города, снятые со страниц самих площадок. Именно по этим
  * спискам идёт обход объявлений — кнопка снимает их заново.
  */
-function CatalogPanel({ items, problems }: { items: CatalogState[]; problems: { source: string; text: string }[] }) {
+function CatalogPanel({ items, problems }: { items: CatalogState[]; problems: CatalogNote[] }) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const refresh = useMutation({
@@ -314,6 +386,11 @@ function CatalogPanel({ items, problems }: { items: CatalogState[]; problems: { 
               <span className={item.makes > 0 ? 'text-slate-600' : 'text-amber-700'}>
                 марок: {item.makes || 'нет — используется встроенный список'}
                 {item.regions > 0 ? `, городов: ${item.regions}` : ''}
+                {/* Сбор идёт не только по справочнику: пока он пуст, города берутся из
+                    встроенного списка — важно видеть, сколько их на самом деле. */}
+                {item.citiesInUse != null && item.citiesInUse !== item.regions
+                  ? ` (в обходе ${item.citiesInUse})`
+                  : ''}
               </span>
               <div className="text-xs text-slate-500">
                 {item.makesFetchedAt ? `обновлено ${formatDateTime(new Date(item.makesFetchedAt).toISOString())}` : 'ещё не собирался'}
@@ -338,11 +415,18 @@ function CatalogPanel({ items, problems }: { items: CatalogState[]; problems: { 
         ))}
       </ul>
       {problems.length > 0 && (
-        <p className="mt-2 text-xs text-amber-700">
-          {problems
-            .map((problem) => `${SOURCE_TITLE[problem.source] ?? problem.source}: ${problem.text}`)
-            .join(' · ')}
-        </p>
+        <div className="mt-2 space-y-1 text-xs">
+          {/* Пояснение («ещё не собраны») — обычный серый текст: это не поломка.
+              Оранжевым остаётся только то, что действительно требует действия. */}
+          {problems.map((problem, index) => (
+            <p
+              key={`${problem.source}-${index}`}
+              className={problem.level === 'warn' ? 'text-amber-700' : 'text-slate-500'}
+            >
+              {`${SOURCE_TITLE[problem.source] ?? problem.source}: ${problem.text}`}
+            </p>
+          ))}
+        </div>
       )}
       {refresh.isError && <p className="mt-2 text-rose-600">{(refresh.error as Error).message}</p>}
       {refresh.isSuccess && !refresh.data.ok && (
