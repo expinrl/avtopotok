@@ -275,11 +275,16 @@ apiRouter.post('/check', async (req, res) => {
 // ---------------------------------------------------------------------------
 
 apiRouter.get('/sources', (_req, res) => {
+  // Состояние подписки (VPN) отдаётся тем же ответом: интерфейс страницы «Источники»
+  // открывает карточки одним запросом. Тексты подписок тоже лежат внутри состояния —
+  // это мегабайты строк, и браузеру они не нужны: без них ответ был на порядок больше.
+  const vpn = vpnState();
+  const { texts: _texts, ...vpnWithoutTexts } = vpn;
   res.json({
     items: listSourceStatuses(),
     respectRobots: process.env.RESPECT_ROBOTS !== 'false',
     proxy: proxyPoolStatus(),
-    vpn: vpnState(),
+    vpn: vpnWithoutTexts,
     // Какие площадки ходят через пул прокси (PROXY_FOR_SOURCES) — показываем в интерфейсе.
     proxySources: config.proxyForSources,
   });
@@ -570,7 +575,17 @@ apiRouter.post('/sources/:id/probe', async (req, res) => {
     res.status(404).json({ error: 'Источник не найден' });
     return;
   }
-  res.json(await probeSource(adapter.id));
+  // Проверка может занять минуты (браузер + медленный прокси). Ошибку возвращаем как
+  // результат проверки, а не как 500: интерфейс показывает её в карточке источника.
+  try {
+    res.json(await probeSource(adapter.id));
+  } catch (err) {
+    res.status(200).json({
+      ok: false,
+      status: 'error',
+      message: (err as Error).message,
+    });
+  }
 });
 
 apiRouter.get('/sources/:id/logs', (req, res) => {

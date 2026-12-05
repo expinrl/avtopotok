@@ -5,7 +5,15 @@ import { dromAdapter } from './drom';
 import { avitoAdapter } from './avito';
 import { autoruAdapter } from './autoru';
 import { demoAdapter } from './demo';
-import { DetailsUnavailableError, SourceBlockedError, errorMessage, getRateLimitState, setRateLimitState } from './http';
+import {
+  DetailsUnavailableError,
+  NetworkError,
+  SourceBlockedError,
+  errorMessage,
+  getRateLimitState,
+  resetNetworkFailures,
+  setRateLimitState,
+} from './http';
 import {
   finishRun,
   countListingsNeedingDetails,
@@ -40,7 +48,11 @@ const skipReasons = new Map<string, string>();
 
 export interface RunResult {
   source: SourceId;
-  status: 'ok' | 'error' | 'blocked';
+  /**
+   * `offline` — сайт не отвечал вовсе (нет связи или прокси). Это не блокировка площадки:
+   * раньше такой запуск заканчивался «успешно, но 0 объявлений» и прятал настоящую причину.
+   */
+  status: 'ok' | 'error' | 'blocked' | 'offline';
   fetched: number;
   created: number;
   updated: number;
@@ -51,6 +63,13 @@ export interface RunResult {
   errors: string[];
   durationMs: number;
 }
+
+/**
+ * Признак сетевого сбоя в тексте ошибки адаптера: адаптеры складывают ошибки строками,
+ * а не объектами, поэтому различить «сайт не отвечает» и «площадка отказала» можно только
+ * по формулировке, которую ставит http.ts.
+ */
+const NETWORK_ERROR_MARK = /Сетевая ошибка|Превышено время ожидания|Сайт не отвечает|fetch failed|socket disconnect|secure TLS|ECONNREFUSED|ETIMEDOUT|ENOTFOUND/i;
 
 /** «1 страница», «3 страницы», «11 страниц» — для читаемых сообщений. */
 function plural(count: number, one: string, few: string, many: string): string {
@@ -372,6 +391,9 @@ export async function runSource(
   // Состояние ограничителя частоты и курсоры ротации хранятся в конфигурации источника,
   // чтобы переживать перезапуск сервера.
   const host = hostOf(adapter);
+  // Ручной запуск — новая попытка здесь и сейчас: отметку «сайт не отвечает» не учитываем
+  // (её ставит прошлый сбой), иначе человек ждал бы десять минут впустую.
+  if (host && reason === 'manual') resetNetworkFailures(host);
   if (host) {
     const pacing = baseCfg.pacing;
     if (pacing && typeof pacing === 'object') setRateLimitState(host, pacing as Record<string, number>);
@@ -389,6 +411,13 @@ export async function runSource(
   const startedAt = Date.now();
   const stats = { fetched: 0, created: 0, updated: 0, priceChanges: 0 };
   const errors: string[] = [];
+  /** Сайт не отвечал по сети: страницы не открылись ни разу. */
+  let offline = false;
+  const noteOffline = (reason: string) => {
+    if (offline) return;
+    offline = true;
+    pushLog(id, `Сайт не отвечает (${reason}) — это сбой связи, а не блокировка площадки`, 'warn');
+  };
   let pages = 0;
   let detailsFetched = 0;
   let removed = 0;
@@ -416,6 +445,8 @@ export async function runSource(
     // Адаптер ловит прерывание сам и возвращает то, что успел. Если сбор отменили,
     // не показываем это как успешный результат.
     const abortedByUser = controller.signal.aborted;
+    const networkErrors = output.errors.filter((message) => NETWORK_ERROR_MARK.test(message));
+    if (pages === 0 && networkErrors.length > 0) noteOffline(networkErrors[0]);
     let blockedMessage: string | null = output.blocked ?? null;
     if (blockedMessage) pushLog(id, `Заблокировано: ${blockedMessage}`);
 
@@ -525,14 +556,22 @@ export async function runSource(
 
     const durationMs = Date.now() - startedAt;
     const lastStats = { ...stats, detailsFetched, pages, durationMs };
-    const status: RunResult['status'] = abortedByUser ? 'error' : blockedMessage ? 'blocked' : 'ok';
+    const status: RunResult['status'] = abortedByUser
+      ? 'error'
+      : offline
+        ? 'offline'
+        : blockedMessage
+          ? 'blocked'
+          : 'ok';
     const errorText = abortedByUser
       ? 'Сбор остановлен пользователем'
-      : blockedMessage
-        ? blockedMessage
-        : realErrors.length > 0
-          ? realErrors.slice(0, 8).join('; ')
-          : null;
+      : offline
+        ? `Сайт не отвечает: ${networkErrors[0] ?? 'нет связи'}`
+        : blockedMessage
+          ? blockedMessage
+          : realErrors.length > 0
+            ? realErrors.slice(0, 8).join('; ')
+            : null;
 
     finishRun(runId, status, stats, errorText);
     saveState({
@@ -540,7 +579,7 @@ export async function runSource(
       last_status: status,
       last_error: errorText,
       last_stats: JSON.stringify(lastStats),
-      consecutive_failures: blockedMessage ? previousFailures + 1 : 0,
+      consecutive_failures: blockedMessage || offline ? previousFailures + 1 : 0,
     });
     emit('source:finished', { source: id, status });
 
@@ -556,6 +595,7 @@ export async function runSource(
     };
   } catch (err) {
     const blocked = err instanceof SourceBlockedError;
+    const offlineFailure = err instanceof NetworkError;
     const aborted = controller.signal.aborted && !(err instanceof SourceBlockedError);
     const message = aborted ? 'Сбор остановлен' : errorMessage(err);
     const durationMs = Date.now() - startedAt;
@@ -575,18 +615,26 @@ export async function runSource(
       return { source: id, status: 'error', ...stats, detailsFetched, removed, pages, errors: [message], durationMs };
     }
 
-    finishRun(runId, blocked ? 'blocked' : 'error', stats, message);
+    const failureStatus: RunResult['status'] = blocked ? 'blocked' : offlineFailure ? 'offline' : 'error';
+    finishRun(runId, blocked ? 'blocked' : offlineFailure ? 'offline' : 'error', stats, message);
     saveState({
       last_run_at: new Date().toISOString(),
-      last_status: blocked ? 'blocked' : 'error',
-      last_error: message,
+      last_status: failureStatus,
+      last_error: offlineFailure ? `Сайт не отвечает: ${message}` : message,
       last_stats: JSON.stringify({ ...stats, detailsFetched, pages, durationMs }),
       consecutive_failures: previousFailures + 1,
     });
-    pushLog(id, blocked ? `Заблокировано: ${message}` : `Ошибка: ${message}`);
-    emit('source:finished', { source: id, status: blocked ? 'blocked' : 'error' });
+    pushLog(
+      id,
+      blocked
+        ? `Заблокировано: ${message}`
+        : offlineFailure
+          ? `Сайт не отвечает: ${message} — это сбой связи, а не блокировка площадки`
+          : `Ошибка: ${message}`,
+    );
+    emit('source:finished', { source: id, status: failureStatus });
 
-    return { source: id, status: blocked ? 'blocked' : 'error', ...stats, detailsFetched, removed, pages, errors: [message, ...errors], durationMs };
+    return { source: id, status: failureStatus, ...stats, detailsFetched, removed, pages, errors: [message, ...errors], durationMs };
   } finally {
     running.delete(id);
   }
@@ -597,6 +645,9 @@ export async function probeSource(id: SourceId): Promise<ProbeResult> {
   if (!adapter) throw new Error(`Неизвестный источник: ${id}`);
   const startedAt = Date.now();
   clearSourceLogs(id);
+  // Проверка доступности — это и есть «попробовать сейчас»: снимаем отметку прошлого сбоя.
+  const host = hostOf(adapter);
+  if (host) resetNetworkFailures(host);
   pushLog(id, `Проверка доступности «${adapter.name}» — пошагово`);
   try {
     const result = await adapter.probe(getSourceConfig(id), (message) => pushLog(id, message));

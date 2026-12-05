@@ -75,7 +75,13 @@ export function relativeTime(iso: string | null | undefined): string {
  * отдельно и с подписью (`seenAgo`).
  */
 export function publishedAgo(publishedAt: string | null | undefined): string {
-  return publishedAt ? `Размещено ${relativeTime(publishedAt)}` : 'Дата размещения не указана';
+  if (!publishedAt) return 'Дата размещения не указана';
+  // Дата «из будущего» — это сбитые часы у источника или неверно разобранная дата.
+  // «Размещено через 3 часа» в ленте читается как ошибка, лучше показать «только что».
+  const at = new Date(publishedAt).getTime();
+  if (Number.isNaN(at)) return 'Дата размещения не указана';
+  if (at - Date.now() > 60_000) return 'Размещено только что';
+  return `Размещено ${relativeTime(publishedAt)}`;
 }
 
 /** Наше время добавления — только как справка, не как дата объявления. */

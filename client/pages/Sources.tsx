@@ -31,6 +31,8 @@ const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   running: { label: 'Идёт сбор', cls: 'bg-indigo-100 text-indigo-700' },
   error: { label: 'Ошибка', cls: 'bg-rose-100 text-rose-700' },
   blocked: { label: 'Заблокирован', cls: 'bg-amber-100 text-amber-700' },
+  // Сайт не отвечает по сети — это не блокировка площадки, и формулировка не должна пугать.
+  offline: { label: 'Нет связи с сайтом', cls: 'bg-orange-100 text-orange-700' },
   idle: { label: 'Ожидание', cls: 'bg-slate-100 text-slate-600' },
 };
 
@@ -165,6 +167,43 @@ export function Sources() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
   });
 
+  /**
+   * Запуск и остановка всех площадок сразу: раньше нужно было нажимать кнопку в каждой
+   * карточке. Каждый источник запускается своим запросом — сбой у одного не мешает другим,
+   * а итог виден строкой под заголовком (что запущено, что уже шло, что недоступно).
+   */
+  const runAll = useMutation({
+    mutationFn: async () => {
+      const items = (sources.data?.items ?? []).filter((s) => s.available && !s.running);
+      const results = await Promise.allSettled(items.map((s) => api.runSource(s.id)));
+      const failed = results
+        .map((result, index) => ({ result, item: items[index] }))
+        .filter(({ result }) => result.status === 'rejected');
+      return { started: items.length - failed.length, failed, skipped: (sources.data?.items ?? []).length - items.length };
+    },
+    onSuccess: ({ started, failed, skipped }) => {
+      const parts = [`Запущено: ${started}`];
+      if (skipped > 0) parts.push(`уже идут или недоступны: ${skipped}`);
+      if (failed.length > 0) parts.push(`ошибки: ${failed.map(({ item }) => item?.name).join(', ')}`);
+      setRunMessage(parts.join(' · '));
+      window.setTimeout(() => setRunMessage(null), 6000);
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+    },
+  });
+  const stopAll = useMutation({
+    mutationFn: async () => {
+      const items = (sources.data?.items ?? []).filter((s) => s.running);
+      await Promise.allSettled(items.map((s) => api.stopSource(s.id)));
+      return items.length;
+    },
+    onSuccess: (count) => {
+      setRunMessage(count > 0 ? `Остановлено сборов: ${count}` : 'Сборов не было');
+      window.setTimeout(() => setRunMessage(null), 6000);
+      queryClient.invalidateQueries({ queryKey: ['sources'] });
+    },
+  });
+  const anyoneRunning = (sources.data?.items ?? []).some((s) => s.running);
+
   // Перепроверка пула по кнопке: цифры «доступно» должны обновляться, а не застывать.
   const proxyRecheck = useMutation({
     mutationFn: () => api.recheckProxy(),
@@ -185,10 +224,32 @@ export function Sources() {
           </h1>
           <p className="text-sm text-slate-500">Управление парсерами площадок, расписанием и импортом</p>
         </div>
-        <Link to="/import" className="btn-secondary">
-          <Upload className="h-4 w-4" />
-          Импорт из файла
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => runAll.mutate()}
+            disabled={runAll.isPending}
+            title="Запустить сбор у всех доступных площадок сразу"
+          >
+            <Play className={runAll.isPending ? 'h-4 w-4 animate-pulse' : 'h-4 w-4'} />
+            {runAll.isPending ? 'Запускаю…' : 'Запустить все'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => stopAll.mutate()}
+            disabled={!anyoneRunning || stopAll.isPending}
+            title="Остановить все идущие сборы"
+          >
+            <Square className="h-4 w-4" />
+            Остановить все
+          </button>
+          <Link to="/import" className="btn-secondary">
+            <Upload className="h-4 w-4" />
+            Импорт из файла
+          </Link>
+        </div>
       </div>
 
       {sources.data && sources.data.proxy.total > 0 && (
@@ -223,6 +284,8 @@ export function Sources() {
         <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700">{runMessage}</div>
       )}
       {run.isError && <p className="text-sm text-rose-600">{(run.error as Error).message}</p>}
+      {runAll.isError && <p className="text-sm text-rose-600">{(runAll.error as Error).message}</p>}
+      {stopAll.isError && <p className="text-sm text-rose-600">{(stopAll.error as Error).message}</p>}
       {patch.isError && <p className="text-sm text-rose-600">{(patch.error as Error).message}</p>}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -759,7 +822,17 @@ function SourceCard({
             probeResult.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'
           }`}
         >
-          {probeResult.ok ? 'Доступ есть' : 'Доступ ограничен'}: {probeResult.message}
+          {/* «Доступ ограничен» — это про антибот площадки. Сбой связи (сайт не отвечает,
+              прокси не поднялся) — другая причина, и путать их нельзя. */}
+          {probeResult.ok
+            ? 'Доступ есть'
+            : probeResult.status === 'blocked'
+              ? 'Доступ ограничен площадкой'
+              : probeResult.status === 'disallowed'
+                ? 'Запрещено robots.txt'
+                : probeResult.status === 'empty'
+                  ? 'Страница открылась, но объявлений нет'
+                  : 'Проверка не прошла'}: {probeResult.message}
           {probeResult.itemsFound != null && ` · найдено объявлений: ${probeResult.itemsFound}`}
           {probeResult.httpStatus != null && ` · HTTP ${probeResult.httpStatus}`}
         </p>

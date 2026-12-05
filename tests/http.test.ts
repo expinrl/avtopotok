@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  NetworkError,
+  SourceBlockedError,
   describePacing,
   fetchText,
   getRateLimitState,
   nextAllowedDelay,
+  resetNetworkFailures,
   resetRateLimits,
   setRateLimitState,
 } from '../server/parsers/http';
@@ -23,6 +26,7 @@ const MIN = 60_000;
 
 afterEach(() => {
   resetRateLimits();
+  resetNetworkFailures();
   net.respond = () => new Response('', { status: 200 });
   vi.useRealTimers();
 });
@@ -181,5 +185,42 @@ describe('адаптивный темп', () => {
     await p;
     // Ниже заданных в настройках значений темп не опускается.
     expect(getRateLimitState('adaptive.test')).toMatchObject({ spacingMs: 90, cooldownMs: 20 * MIN, successes: 60 });
+  });
+});
+
+describe('сеть не отвечает и это не блокировка площадки', () => {
+  it('сетевой сбой — отдельная ошибка, а не «доступ ограничен»', async () => {
+    // Раньше сбой связи (нет сети, прокси не поднялся) приходил как HttpStatusError со
+    // статусом 0, и источник в интерфейсе выглядел «заблокированным площадкой».
+    const error = new NetworkError('Сетевая ошибка: fetch failed');
+    expect(error.name).toBe('NetworkError');
+    expect(error instanceof SourceBlockedError).toBe(false);
+  });
+
+  it('после сетевого сбоя запрос к этому хосту не ждёт межстраничную паузу', async () => {
+    resetNetworkFailures();
+    net.respond = () => {
+      throw new TypeError('fetch failed');
+    };
+    // Обрыв сети: ошибка помечена как сеть, а не как отказ площадки.
+    await expect(fetchText('https://auto.drom.ru/toyota/', { skipRobots: true, delayMs: 0 })).rejects.toBeInstanceOf(
+      NetworkError,
+    );
+    // Второй заход узнаёт отметку «сайт не отвечает» и отвечает сразу, без паузы в 3 минуты.
+    const second = Date.now();
+    await expect(
+      fetchText('https://auto.drom.ru/toyota/?page=2', { skipRobots: true, delayMs: 180_000 }),
+    ).rejects.toThrow(/Сайт не отвечает/);
+    expect(Date.now() - second).toBeLessThan(2_000);
+    // Проверка «сейчас» снимает отметку — следующая попытка снова идёт в сеть.
+    resetNetworkFailures();
+    let attempted = false;
+    net.respond = () => {
+      attempted = true;
+      return new Response('<html>ok</html>', { status: 200 });
+    };
+    const res = await fetchText('https://auto.drom.ru/toyota/', { skipRobots: true, delayMs: 0 });
+    expect(attempted).toBe(true);
+    expect(res.status).toBe(200);
   });
 });

@@ -69,7 +69,7 @@ export function countActiveFilters(f: ListingFilters): number {
   ];
   for (const key of listKeys) if ((f[key] as unknown[] | undefined)?.length) count++;
   const scalarKeys: (keyof ListingFilters)[] = [
-    'query', 'yearFrom', 'yearTo', 'priceFrom', 'priceTo', 'mileageFrom', 'mileageTo', 'sellerType', 'belowMarket', 'status',
+    'query', 'yearFrom', 'yearTo', 'priceFrom', 'priceTo', 'mileageFrom', 'mileageTo', 'sellerType', 'belowMarket',
   ];
   for (const key of scalarKeys) if (f[key] != null && f[key] !== '') count++;
   return count;

@@ -986,10 +986,13 @@ export async function startVpnManager(
   // Свои файлы из .env, плюс все остальные файлы того же репозитория: пользователь просит
   // «загрузить все доступные файлы», а не только две строки из .env. Список репозитория
   // тянется с GitHub; если недоступен — работаем на том, что задано в .env.
+  // Пустая переменная (`VPN_SUBSCRIPTIONS=`) — это не «файл не задан», а «настроено, но пусто».
+  // Раньше такая строка попадала в список как пустая подписка, и карточка выходов
+  // показывала одну пустую строку вместо честного «подписки не заданы».
   const fromEnv = (config.vpnSubscriptions ?? '')
     .split(/[\s,;]+/)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter((url) => /^https?:\/\//i.test(url));
   if (config.vpnAllFiles) {
     const discovered = await discoverRepositoryFiles(fromEnv);
     autoFiles = new Set(discovered);

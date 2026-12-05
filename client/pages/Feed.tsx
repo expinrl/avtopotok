@@ -80,6 +80,9 @@ export function Feed() {
     staleTime: 60_000,
   });
   const blockedSources = (sources?.items ?? []).filter((s) => s.enabled && s.lastStatus === 'blocked');
+  // Отдельно от блокировки: сайт мог просто не отвечать (нет связи или прокси) — про капчу
+  // в таком случае говорить нельзя, причина другая.
+  const offlineSources = (sources?.items ?? []).filter((s) => s.enabled && s.lastStatus === 'offline');
 
   // Поток новых объявлений (SSE): считаем, сколько новых подходит под текущие фильтры.
   useEffect(() => {
@@ -184,6 +187,13 @@ export function Feed() {
         </div>
       </div>
 
+      {offlineSources.length > 0 && (
+        <div className="mb-4 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-800">
+          <strong>{offlineSources.map((s) => s.name).join(', ')}</strong> не отвечает: последний сбор не смог открыть
+          страницы. Проверьте связь и прокси в разделе «Источники» — ограничения доступа площадки здесь нет.
+        </div>
+      )}
+
       {blockedSources.length > 0 && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <strong>{blockedSources.map((s) => s.name).join(', ')}</strong> временно ограничил доступ к объявлениям. Сбор
@@ -220,10 +230,24 @@ export function Feed() {
           ) : isError ? (
             <ErrorBlock message={(error as Error).message} onRetry={() => queryClient.invalidateQueries({ queryKey: ['listings'] })} />
           ) : data && data.items.length === 0 ? (
-            <EmptyState
-              title="Ничего не найдено"
-              description="Попробуйте ослабить фильтры или изменить условия поиска."
-            />
+            // База совсем пустая и фильтров нет — это не «ничего не найдено», а «сбор ещё
+            // не приносил объявлений». Раньше в обоих случаях было одно сообщение, и было
+            // непонятно, что настраивать.
+            activeCount === 0 && (sources?.items ?? []).every((s) => s.totalListings === 0) ? (
+              <EmptyState
+                title="Объявлений в базе пока нет"
+                description="Включите источники и нажмите «Запустить» на странице «Источники» — объявления появятся здесь после первого сбора."
+              />
+            ) : (
+              <EmptyState
+                title="Ничего не найдено"
+                description={
+                  activeCount > 0
+                    ? 'Попробуйте ослабить фильтры или изменить условия поиска.'
+                    : 'Сбор ещё не приносил объявлений по этим площадкам — проверьте журнал на странице «Источники».'
+                }
+              />
+            )
           ) : (
             <>
               <div className={view === 'grid' ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3' : 'space-y-4'}>

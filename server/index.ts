@@ -1,6 +1,6 @@
 import { createApp } from './app';
 import { config } from './config';
-import { getDb } from './db';
+import { closeDb, getDb } from './db';
 import { startScheduler, stopScheduler, upgradeSourceConfigs } from './parsers/registry';
 import { initProxyPool, stopProxyPool, updateProxyList } from './parsers/net';
 import { closeBrowser } from './parsers/browser';
@@ -45,8 +45,17 @@ function shutdown(): void {
   stopProxyPool();
   stopVpnManager();
   void closeBrowser();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 3000).unref();
+  server.close(() => {
+    // Закрываем базу штатно: у SQLite в режиме WAL незакрытый файл оставляет данные
+    // в журнале, и следующий запуск восстанавливает их заново (а при жёстком убийстве
+    // процесса возможна и потеря последних записей).
+    closeDb();
+    process.exit(0);
+  });
+  setTimeout(() => {
+    closeDb();
+    process.exit(0);
+  }, 3000).unref();
 }
 
 process.on('SIGINT', shutdown);

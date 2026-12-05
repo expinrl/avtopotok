@@ -232,7 +232,8 @@ export interface SourceStatus {
   hint: string | null;
   intervalMinutes: number;
   lastRunAt: string | null;
-  lastStatus: 'ok' | 'error' | 'blocked' | 'running' | null;
+  /** `offline` — сайт не отвечал по сети: это не блокировка площадки, а сбой связи. */
+  lastStatus: 'ok' | 'error' | 'blocked' | 'offline' | 'running' | null;
   lastError: string | null;
   lastStats: {
     fetched?: number;

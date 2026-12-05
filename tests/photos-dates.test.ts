@@ -56,3 +56,11 @@ describe('даты объявлений', () => {
     expect(cardPublishedAt(none as never)).toBeNull();
   });
 });
+
+describe('дата объявления не из будущего', () => {
+  it('сбитая дата площадки не выглядит как «размещено через сутки»', () => {
+    const tomorrow = new Date(Date.now() + 24 * 3600_000).toISOString();
+    expect(publishedAgo(tomorrow)).toBe('Размещено только что');
+    expect(publishedAgo('не дата')).toBe('Дата размещения не указана');
+  });
+});

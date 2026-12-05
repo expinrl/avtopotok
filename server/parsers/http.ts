@@ -37,6 +37,18 @@ export class RateLimitWaitError extends SourceBlockedError {
   }
 }
 
+/**
+ * Сеть не пустила запрос. От блокировки площадкой отличается тем, что ответа не было вовсе:
+ * сайт не отвечает, прокси недоступен или нет маршрута. Это сбой связи, а не «площадка
+ * отказала», и в журнале/статусе источника он не должен выглядеть как блокировка.
+ */
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
 export class HttpStatusError extends Error {
   constructor(
     message: string,
@@ -67,6 +79,32 @@ interface HostState extends RateLimitState {
 
 const hostStates = new Map<string, HostState>();
 const hostLocks = new Map<string, Promise<void>>();
+
+/**
+ * Когда хост последний раз не ответил по сети. Сайт, который не отвечает, не должен
+ * держать межстраничную паузу (у Дрома это 3 минуты) перед каждым следующим адресом:
+ * запрос всё равно не пройдёт. Держим отметку 10 минут — этого хватает, чтобы обход
+ * не «висел» на мёртвой связи, и чтобы площадка снова проверилась в следующем цикле.
+ */
+const networkFailures = new Map<string, number>();
+const NETWORK_FAILURE_KEEP_MS = 10 * 60_000;
+
+function markNetworkFailure(host: string): void {
+  networkFailures.set(host, Date.now());
+}
+
+function clearNetworkFailure(host: string): void {
+  networkFailures.delete(host);
+}
+
+/**
+ * Забыть отметку «сайт не отвечает» для хоста: нужно ручной проверке и ручному запуску —
+ * человек мог починить связь/прокси и ждёт новую попытку, а не десятиминутную паузу.
+ */
+export function resetNetworkFailures(host?: string): void {
+  if (host) clearNetworkFailure(host);
+  else networkFailures.clear();
+}
 
 function hostState(host: string): HostState {
   let state = hostStates.get(host);
@@ -389,6 +427,7 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
         continue;
       }
       opts.log?.(`Страница открылась: HTTP ${res.status}, ${(res.text.length / 1024).toFixed(0)} КБ${proxy ? ` через ${proxy.replace(/^https?:\/\//, '')}` : ''}`);
+      clearNetworkFailure(host);
       if (proxy) reportProxy(proxy, true);
       knownGoodRoutes.set(host, proxy);
       if (proxy) opts.log?.(`Выход: ${proxy.replace(/^https?:\/\//, '')}`);
@@ -399,6 +438,7 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
     } catch (err) {
       if (err instanceof HttpStatusError) throw err;
       opts.log?.(`Сбой сети${proxy ? ` через прокси ${proxy.replace(/^https?:\/\//, '')}` : ''}: ${errorMessage(err)}`);
+      markNetworkFailure(host);
       if (proxy) {
         const network = isNetworkFailure(err);
         reportProxy(proxy, false, network ? 'network' : 'site');
@@ -444,7 +484,7 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
     );
   }
   // Обрыв связи (таймаут прокси и т. п.) блокировкой не считается: вызывающий код продолжит работу.
-  throw new HttpStatusError(`Сетевая ошибка при загрузке страницы в браузере: ${errorMessage(lastError)}`, 0);
+  throw new NetworkError(`Сетевая ошибка при загрузке страницы в браузере: ${errorMessage(lastError)}`);
 }
 
 /**
@@ -456,6 +496,15 @@ export async function fetchText(url: string, opts: FetchTextOptions = {}): Promi
   const parsed = new URL(url);
   // Первая строка по каждому запросу: видно, куда именно идём. Дальше будут ответ и прокси.
   opts.log?.(`Запрос: ${url}`);
+  // Хост только что не ответил по сети — не ждём межстраничную паузу (она бывает и 3 минуты)
+  // ради заведомо неудачного запроса: сразу говорим, что связи нет и когда её проверять снова.
+  const unreachable = NETWORK_FAILURE_KEEP_MS;
+  const failedAt = networkFailures.get(parsed.host) ?? 0;
+  if (failedAt && Date.now() - failedAt < unreachable) {
+    throw new NetworkError(
+      `Сайт не отвечает с ${new Date(failedAt).toLocaleTimeString('ru-RU')} — проверьте связь или прокси`,
+    );
+  }
   if (!opts.skipRobots) await robots.check(url);
 
   const delay = Math.max(opts.delayMs ?? config.requestDelayMs, await robots.crawlDelay(parsed.origin));
@@ -493,12 +542,14 @@ export async function fetchText(url: string, opts: FetchTextOptions = {}): Promi
       if (/redirect count exceeded/i.test(message)) {
         throw new SourceBlockedError('Антибот-защита площадки: бесконечный редирект на капчу');
       }
+      markNetworkFailure(parsed.host);
       if (e?.name === 'AbortError' || /aborted|timeout/i.test(message)) {
-        throw new HttpStatusError(`Превышено время ожидания ответа: ${url}`, 0);
+        throw new NetworkError(`Превышено время ожидания ответа: ${url}`);
       }
-      throw new HttpStatusError(`Сетевая ошибка: ${message.trim()}`, 0);
+      throw new NetworkError(`Сетевая ошибка: ${message.trim()}`);
     }
 
+    clearNetworkFailure(parsed.host);
     const buffer = Buffer.from(await res.arrayBuffer());
     const text = decodeBody(buffer, res.headers.get('content-type'));
     opts.log?.(`Ответ ${res.status}, ${(text.length / 1024).toFixed(0)} КБ: ${url}`);

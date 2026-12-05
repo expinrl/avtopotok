@@ -130,7 +130,7 @@ export function upsertListings(items: ParsedListing[]): UpsertResult {
   const now = new Date().toISOString();
   const result: UpsertResult = { created: 0, updated: 0, priceChanges: 0, newIds: [], priceChangedIds: [] };
 
-  const select = db.prepare('SELECT id, price FROM listings WHERE id = ?');
+  const select = db.prepare('SELECT id, price, status FROM listings WHERE id = ?');
   const insert = db.prepare(`
     INSERT INTO listings (
       id, source, source_id, url, title, brand, model, generation, year, price, mileage,
@@ -146,6 +146,8 @@ export function upsertListings(items: ParsedListing[]): UpsertResult {
   `);
   const update = db.prepare(`
     UPDATE listings SET
+      source = @source,
+      source_id = @source_id,
       url = @url, title = @title, brand = @brand, model = @model,
       generation = COALESCE(@generation, generation),
       year = @year, price = @price,
@@ -217,7 +219,7 @@ export function upsertListings(items: ParsedListing[]): UpsertResult {
   const tx = db.transaction((batch: ParsedListing[]) => {
     for (const item of batch) {
       const id = `${item.source}:${item.sourceId}`;
-      const existing = select.get(id) as { id: string; price: number } | undefined;
+      const existing = select.get(id) as { id: string; price: number; status: string } | undefined;
       const params = toParams(item, id);
       if (!existing) {
         insert.run(params);
@@ -232,6 +234,9 @@ export function upsertListings(items: ParsedListing[]): UpsertResult {
       } else {
         update.run(params);
         result.updated++;
+        // Цена сравнивается с последней записанной, а не со статусом: объявление, вернувшееся
+        // в продажу по той же цене, — это не «подешевело», а вернувшееся в выдачу. Если цена
+        // при возврате другая — это обычное изменение цены и оно попадает в историю.
         if (existing.price !== item.price) {
           insertPrice.run(id, item.price, now);
           result.priceChanges++;
@@ -677,7 +682,7 @@ export function startRun(source: string): number {
 
 export function finishRun(
   runId: number,
-  status: 'ok' | 'error' | 'blocked',
+  status: 'ok' | 'error' | 'blocked' | 'offline',
   stats: { fetched: number; created: number; updated: number; priceChanges: number },
   error: string | null,
 ): void {

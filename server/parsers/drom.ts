@@ -489,6 +489,13 @@ export function catalogStale(ttlHours = CATALOG_TTL_HOURS): boolean {
   return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
 }
 
+/** Пора ли пересобрать справочник городов Дрома (тот же срок, что и у марок). */
+export function regionCatalogStale(ttlHours = CATALOG_TTL_HOURS): boolean {
+  const at = catalogFetchedAt('drom', 'region');
+  if (!at) return true;
+  return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
+}
+
 /**
  * Выбирает марки для запуска. Чтобы не перегружать площадку, за один запуск берётся
  * не больше maxBrandsPerRun марок; при следующих запусках список продолжается по кругу.
@@ -784,12 +791,20 @@ async function prepareCatalogs(ctx: ParseContext): Promise<void> {
     }
   }
 
-  if (wholeCountry && loadRegionCatalog('drom').length === 0) {
+  // Города пересобираем не только при пустом справочнике: он снимается раз в сутки, как и
+  // марки. Иначе список городов, собранный один раз, оставался бы навсегда — а он меняется
+  // (области переезжают, города добавляются), и обход ходил бы по устаревшим адресам.
+  const citiesSaved = loadRegionCatalog('drom').length;
+  if (wholeCountry && (citiesSaved === 0 || regionCatalogStale())) {
     try {
       const count = await refreshRegionCatalog();
       ctx.log(`Справочник городов Дрома: ${count}`);
     } catch (err) {
-      ctx.log(`Справочник городов Дрома недоступен (${errorMessage(err)}), обходим без привязки к городу`);
+      ctx.log(
+        citiesSaved > 0
+          ? `Справочник городов Дрома не обновлён (${errorMessage(err)}), используем сохранённый: ${citiesSaved}`
+          : `Справочник городов Дрома недоступен (${errorMessage(err)}), обходим без привязки к городу`,
+      );
     }
   }
 }
