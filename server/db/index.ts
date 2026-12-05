@@ -147,15 +147,54 @@ function migrate(db: Database.Database): void {
   }
 }
 
+/**
+ * Повреждённый файл базы (обрыв записи, разбор на середине) должен лечиться сам, а не требовать
+ * ручной чистки. На пустом файле проверка бесплатна; если база битая — файл удаляется и
+ * создаётся заново пустым: справочники и объявления соберутся при следующем запуске.
+ */
+function openDb(): { db: Database.Database; recreated: boolean } {
+  fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
+  let damaged = false;
+  const connection = new Database(config.dbPath);
+  try {
+    const check = connection.pragma('quick_check', { simple: true });
+    damaged = check !== 'ok';
+  } catch {
+    damaged = true;
+  }
+  if (damaged) {
+    connection.close();
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${config.dbPath}${suffix}`, { force: true });
+  }
+  const fresh = damaged ? new Database(config.dbPath) : connection;
+  fresh.pragma('journal_mode = WAL');
+  fresh.pragma('foreign_keys = ON');
+  fresh.pragma('synchronous = NORMAL');
+  fresh.exec(SCHEMA);
+  migrate(fresh);
+  return { db: fresh, recreated: damaged };
+}
+
+/**
+ * Сообщение о том, что база была пересоздана (для журнала и интерфейса). Один раз: повторять
+ * его при каждом запросе незачем.
+ */
+let damagedNotice: string | null = null;
+
+export function takeDbNotice(): string | null {
+  const notice = damagedNotice;
+  damagedNotice = null;
+  return notice;
+}
+
 export function getDb(): Database.Database {
   if (!db) {
-    fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
-    db = new Database(config.dbPath);
-    db.pragma('journal_mode = WAL');
-    db.pragma('foreign_keys = ON');
-    db.pragma('synchronous = NORMAL');
-    db.exec(SCHEMA);
-    migrate(db);
+    const opened = openDb();
+    db = opened.db;
+    if (opened.recreated) {
+      damagedNotice =
+        'Файл базы был повреждён и пересоздан пустым: объявления соберутся заново, справочники тоже';
+    }
   }
   return db;
 }

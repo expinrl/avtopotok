@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import type { SourceConfig } from '../server/parsers/types';
+import * as drom from '../server/parsers/drom';
 
 /**
  * Справочник Дрома: марки не должны смешиваться с городами и разделами.
@@ -17,12 +18,10 @@ const DB_FILE = vi.hoisted(() => {
 type DromModule = typeof import('../server/parsers/drom');
 type CatalogModule = typeof import('../server/parsers/catalog');
 
-let drom: DromModule;
 let catalog: CatalogModule;
 
 beforeAll(async () => {
   catalog = await import('../server/parsers/catalog');
-  drom = await import('../server/parsers/drom');
 });
 
 afterAll(async () => {
@@ -105,5 +104,34 @@ describe('справочник марок Дрома', () => {
     expect(urls).not.toContain('https://auto.drom.ru/kia/toyota/');
     // Обычная модель не задета.
     expect(urls).toContain('https://auto.drom.ru/kia/rio/');
+  });
+});
+
+describe('регионы Дрома', () => {
+  it('Москва и Петербург — города, а не служебные пути', () => {
+    // Их вычёркивал общий список «не марка»: в справочник они не попадали вообще.
+    const html = `
+      <a href="https://auto.drom.ru/moscow/">Москва</a>
+      <a href="https://auto.drom.ru/spb/">Санкт-Петербург</a>
+      <a href="https://auto.drom.ru/region22/">Алтайский край</a>
+      <a href="https://auto.drom.ru/kia/">Kia</a>
+      <a href="https://auto.drom.ru/markets/">Автомобильные рынки</a>
+      <a href="https://auto.drom.ru/region701/">Минск</a>
+      <a href="https://auto.drom.ru/region502/">Алматы</a>`;
+    const regions = drom.parseDromCatalog(html, 'region', { makes: new Set(['kia']), cities: new Set() });
+    // Казахстан (region5xx) и Беларусь (region7xx) в обход России не идут.
+    expect(regions.map((r) => r.slug)).toEqual(['moscow', 'region22', 'spb']);
+  });
+
+  it('план обхода — город/область + марка, без «города из марки»', () => {
+    catalog.saveCatalog('drom', 'region', [
+      { slug: 'moscow', name: 'Москва' },
+      { slug: 'region22', name: 'Алтайский край' },
+    ]);
+    catalog.saveCatalog('drom', 'make', [{ slug: 'kia', name: 'Kia', modelsCount: 30 }]);
+    // Порядок — по названию, а не по slug: словарь города смотрит по человеческому имени.
+    expect(drom.regionList({ ...base, region: 'all' })).toEqual(['region22', 'moscow']);
+    const groups = drom.buildSearchUrlGroups({ ...base, brands: ['kia'], region: 'all', modelsPerRun: 0 });
+    expect(groups[0][0]).toMatch(/^https:\/\/auto\.drom\.ru\/(moscow|region22)\/kia\/$/);
   });
 });

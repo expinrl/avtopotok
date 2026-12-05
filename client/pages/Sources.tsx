@@ -23,6 +23,7 @@ const SOURCE_TITLE: Record<string, string> = {
   drom: 'Дром',
   avito: 'Авито',
   autoru: 'Авто.ру',
+  db: 'База',
 };
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
@@ -217,7 +218,7 @@ export function Sources() {
         </div>
       )}
 
-      {catalogs.data && <CatalogPanel items={catalogs.data.items} />}
+      {catalogs.data && <CatalogPanel items={catalogs.data.items} problems={catalogs.data.problems ?? []} />}
 
       {sources.data?.vpn?.enabled && <VpnPanel state={sources.data.vpn} />}
 
@@ -261,11 +262,21 @@ export function Sources() {
   );
 }
 
+/** `https://www.drom.ru/catalog/` → `drom.ru/catalog` — коротко и без схемы. */
+function hostPath(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host.replace(/^www\./, '')}${parsed.pathname.replace(/\/$/, '')}`;
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Справочники площадок: марки и города, снятые со страниц самих площадок. Именно по этим
  * спискам идёт обход объявлений — кнопка снимает их заново.
  */
-function CatalogPanel({ items }: { items: CatalogState[] }) {
+function CatalogPanel({ items, problems }: { items: CatalogState[]; problems: { source: string; text: string }[] }) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const refresh = useMutation({
@@ -300,6 +311,11 @@ function CatalogPanel({ items }: { items: CatalogState[] }) {
                 {item.makesFetchedAt ? `обновлено ${formatDateTime(new Date(item.makesFetchedAt).toISOString())}` : 'ещё не собирался'}
                 {item.sampleMakes.length > 0 && ` · например: ${item.sampleMakes.slice(0, 6).join(', ')}…`}
               </div>
+              <div className="text-xs text-slate-400">
+                {/* Откуда именно снят список: по адресу видно, страница это каталога или выдачи. */}
+                марки: {item.makesUrl ? hostPath(item.makesUrl) : '—'}
+                {' · '}города: {item.regionsUrl ? hostPath(item.regionsUrl) : '—'}
+              </div>
             </div>
             <button
               type="button"
@@ -313,6 +329,13 @@ function CatalogPanel({ items }: { items: CatalogState[] }) {
           </li>
         ))}
       </ul>
+      {problems.length > 0 && (
+        <p className="mt-2 text-xs text-amber-700">
+          {problems
+            .map((problem) => `${SOURCE_TITLE[problem.source] ?? problem.source}: ${problem.text}`)
+            .join(' · ')}
+        </p>
+      )}
       {refresh.isError && <p className="mt-2 text-rose-600">{(refresh.error as Error).message}</p>}
       {refresh.isSuccess && !refresh.data.ok && (
         <p className="mt-2 text-amber-700">

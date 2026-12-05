@@ -128,6 +128,30 @@ export function parseRegionCatalog(html: string, linkPattern: RegExp, latin = fa
   return [...bySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
+/**
+ * Ссылки разделов сайта, которые стоят в меню и подвале рядом с городами и марками:
+ * «Оценить автомобиль» (`/rate_car/`), «Другой город» (`/cities/`), «Карта сайта» и т. п.
+ * Название у них кириллицей, поэтому отличить их от города можно только по slug.
+ */
+export const SERVICE_SLUGS = new Set([
+  // Дром
+  'rate_car', 'addbull', 'cities', 'city', 'geo', 'marks', 'spec', 'water', 'baza', 'premium',
+  'topcars', 'stat', 'shina', 'world', 'pdd', 'faq', 'my_region', 'my', 'travel', 'law', 'safe',
+  'commerce', 'misc', 'dkp', 'about', 'sell_spare_parts', 'wheel', 'reviews', 'review', 'photo',
+  'otzyv', 'info', 'news', 'forum', 'sitemap', 'catalog', 'brands', 'auto', 'cars', 'parts',
+  'credit', 'insurance', 'vin', 'check', 'dealers', 'salon', 'magazine', 'zhurnal', 'video',
+  'electro', 'china', 'chinese', 'lcv', 'moto', 'truck', 'bus', 'super', 'used', 'new', 'sale',
+  // Авито и общие
+  'all', 'regions', 'region', 'rossiya', 'links', 'favorites', 'order', 'business', 'help',
+  'support', 'legal', 'company', 'blog', 'journal', 'apps', 'vakansii', 'popular', 'profile', 'markets',
+  'check', 'trusted', 'premium', 'sale', 'used', 'new',
+]);
+
+/** Название города в адресе: `moskva` → `Москва`. */
+function titleCaseCity(slug: string): string {
+  return slug.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase());
+}
+
 // ---------------------------------------------------------------------------
 // Хранилище
 // ---------------------------------------------------------------------------
@@ -142,6 +166,22 @@ export function parseRegionCatalog(html: string, linkPattern: RegExp, latin = fa
  */
 export function saveCatalog(source: string, kind: 'make' | 'region', entries: { slug: string; name: string; modelsCount?: number | null }[]): number {
   const db = getDb();
+  // Один и тот же slug не может быть и маркой, и городом: если такое случилось, план обхода
+  // получается вида `/audi/kia/` и площадка отвечает 404. Мусорные ссылки со страницы выдачи
+  // (города, фильтры `suv`/`gbo`) раньше попадали в марки именно так.
+  const otherKind = kind === 'make' ? 'region' : 'make';
+  const other = db
+    .prepare('SELECT slug, name FROM make_catalog WHERE source = ? AND kind = ?')
+    .all(source, otherKind) as { slug: string; name: string }[];
+  // При сохранении городов `other` — это марки: город с их slug'ом не сохраняем.
+  // При сохранении марок `other` — города: марку не сохраняем, только если это настоящий город.
+  const conflicts = new Set(
+    (kind === 'region' ? other : other.filter((row) => /[а-яё]/i.test(row.name))).map((row) => row.slug),
+  );
+  // Городом марка быть не может никогда. Марку городом тоже не записываем, но только если
+  // в справочнике городов это действительно город (название кириллицей): там могли остаться
+  // марки с прошлой версии разбора, и выбрасывать из-за них настоящую марку нельзя.
+  entries = entries.filter((row) => !conflicts.has(row.slug));
   const now = new Date().toISOString();
   const insert = db.prepare(
     `INSERT INTO make_catalog (source, slug, name, models_count, fetched_at, kind)
@@ -189,4 +229,33 @@ export function catalogFetchedAt(source: string, kind: 'make' | 'region' = 'make
     .prepare('SELECT MAX(fetched_at) AS at FROM make_catalog WHERE source = ? AND kind = ?')
     .get(source, kind) as { at: string | null } | undefined;
   return row?.at ?? null;
+}
+
+/**
+ * Список городов по разметке «название → ссылка» (так устроены страницы выбора города
+ * у Авито и Дрома): ссылка вида `/moskva`, рядом человеческое название. Ссылка с той же
+ * подписью, что и slug, названием не считается — иначе в справочник попадёт `moskva`.
+ */
+export function parseCityIndex(html: string, linkPattern: RegExp, latin = false): RegionEntry[] {
+  const $ = loadHtml(html);
+  const bySlug = new Map<string, RegionEntry>();
+
+  $('a[href]').each((_, el) => {
+    const node = $(el);
+    const href = node.attr('href') ?? '';
+    const match = linkPattern.exec(href);
+    if (!match) return;
+    const slug = match[1].toLowerCase();
+    if (!slug || slug.length > 40 || SERVICE_SLUGS.has(slug)) return;
+    const text = cleanName(node.text(), 60);
+    const cyrillic = text && /[а-яё]/i.test(text);
+    const name = cyrillic ? (text as string) : FOREIGN_CITY.test(slug) ? titleCaseCity(slug) : '';
+    if (!name) return;
+    if (!latin && !cyrillic && !FOREIGN_CITY.test(slug)) return;
+    const previous = bySlug.get(slug);
+    // Русское название важнее латинского: у Авито часть ссылок подписана slug'ом.
+    if (!previous || (!/[а-яё]/i.test(previous.name) && cyrillic)) bySlug.set(slug, { slug, name });
+  });
+
+  return [...bySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
 }

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { takeDbNotice } from '../db';
 import type { ListingFilters, SortOption, SourceId, TrafficLight } from '../../shared/types';
 import {
   getCardsByIds,
@@ -288,6 +289,13 @@ const CATALOGS = {
 } as const;
 
 type CatalogSource = keyof typeof CATALOGS;
+
+/** Страницы, с которых снимаются справочники: показываются в интерфейсе. */
+const CATALOG_URLS: Record<CatalogSource, { make: string; region: string }> = {
+  drom: { make: dromCatalog.CATALOG_URL, region: dromCatalog.REGIONS_URL },
+  avito: { make: avitoCatalog.CATALOG_URL, region: avitoCatalog.REGIONS_URL },
+  autoru: { make: autoruCatalog.CATALOG_URL, region: autoruCatalog.REGIONS_URL },
+};
 type CatalogKind = 'make' | 'region';
 
 function catalogSource(value: unknown): CatalogSource | null {
@@ -307,8 +315,31 @@ function catalogState(source?: CatalogSource) {
       makesFetchedAt: catalogFetchedAt(id, 'make'),
       regionsFetchedAt: catalogFetchedAt(id, 'region'),
       sampleMakes: makes.slice(0, 20).map((m) => m.slug),
+      // Откуда справочник: адрес страницы, с которой он снимается. По нему видно, что
+      // «марки» не собираются со страницы объявлений.
+      makesUrl: CATALOG_URLS[id]?.make ?? null,
+      regionsUrl: CATALOG_URLS[id]?.region ?? null,
     };
   });
+}
+
+/**
+ * Что не так с сохранённым справочником. Список должен отвечать на вопрос «почему сбор идёт
+ * не туда», а не только показывать число записей: так в «марках» Дрома годами жили города.
+ */
+function catalogProblems(id: CatalogSource): string[] {
+  const problems: string[] = [];
+  const makes = loadMakeCatalog(id);
+  const regions = loadRegionCatalog(id);
+  if (makes.length === 0) problems.push('марки не собраны — обход идёт по встроенному списку');
+  if (regions.length === 0) problems.push('города не собраны — обход идёт по всей стране одним списком');
+  // Название, совпадающее со slug'ом, — признак того, что справочник снят со страницы,
+  // где рядом со ссылкой нет человеческого названия (так было с Авито и со списком городов).
+  const raw = [...makes, ...regions].filter((row) => row.name.toLowerCase() === row.slug.toLowerCase());
+  if (raw.length > 0) {
+    problems.push(`${raw.length} записей без названия (сняты не со страницы каталога) — пересоберите справочник`);
+  }
+  return problems;
 }
 
 apiRouter.get('/catalog', (req, res) => {
@@ -324,7 +355,13 @@ apiRouter.get('/catalog', (req, res) => {
     res.json({ source, kind, total: items.length, fetchedAt: catalogFetchedAt(source, kind), items: items.slice(0, 2000) });
     return;
   }
-  res.json({ items: catalogState(source ?? undefined) });
+  // `?problems=1` — почему справочник мог собраться неправильно (для панели в интерфейсе).
+  const problems: { source: string; text: string }[] = (source ? [source] : (Object.keys(CATALOGS) as CatalogSource[]))
+    .flatMap((id) => catalogProblems(id).map((text) => ({ source: id as string, text })));
+  // База, которая была пересоздана из-за повреждения, — тоже причина «всё пусто».
+  const dbNotice = takeDbNotice();
+  if (dbNotice) problems.push({ source: 'db', text: dbNotice });
+  res.json({ items: catalogState(source ?? undefined), problems });
 });
 
 apiRouter.post('/catalog/refresh', async (req, res) => {
@@ -341,7 +378,9 @@ apiRouter.post('/catalog/refresh', async (req, res) => {
 
   for (const id of targets) {
     const kinds: CatalogKind[] = kind === 'all' ? ['make', 'region'] : [kind];
-    for (const k of kinds) {
+    // Города собираются первыми: при сохранении марок справочник городов уже есть, и настоящая
+    // марка не будет выброшена как «тоже город» (см. saveCatalog).
+    for (const k of kind === 'all' ? (['region', 'make'] as CatalogKind[]) : kinds) {
       try {
         const total = await CATALOGS[id][k]();
         results.push({ source: id, kind: k, ok: true, total });

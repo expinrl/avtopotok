@@ -41,6 +41,9 @@ export interface CatalogState {
   makesFetchedAt: string | null;
   regionsFetchedAt: string | null;
   sampleMakes: string[];
+  /** Страницы площадки, с которых снимаются справочники марок и городов. */
+  makesUrl?: string | null;
+  regionsUrl?: string | null;
 }
 
 /** Строка журнала источника: уровень нужен для цвета в интерфейсе. */
@@ -246,7 +249,7 @@ export const api = {
   },
 
   /** Справочники площадок: сколько марок и городов снято и когда. */
-  catalogs(): Promise<{ items: CatalogState[] }> {
+  catalogs(): Promise<{ items: CatalogState[]; problems?: { source: string; text: string }[] }> {
     return get('/api/catalog');
   },
 

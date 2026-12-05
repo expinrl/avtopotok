@@ -21,7 +21,7 @@ import { hasHttpProxy } from './net';
 import { browserAvailable } from './browser';
 import { avitoMakeSlug, DEFAULT_BRANDS } from './brands';
 import { absoluteUrl, cleanText, extractJsonLd, extractWindowJson, findObjects, loadHtml, pickLargestFromSrcset } from './html';
-import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
+import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseCityIndex, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { listingsFromJsonLd, listingFromSchemaOrg, toImages, toIsoDate, toNumber } from './schemaorg';
 import {
   normalizeBodyType,
@@ -81,14 +81,22 @@ let brandCursor: number | null = null;
 /** Каталог марок Авито: страница выбора марки в разделе «Автомобили с пробегом». */
 export const CATALOG_URL = `${BASE}/all/avtomobili/s_probegom`;
 
-/** Ссылка на марку в каталоге: `/all/avtomobili/s_probegom/bmw`. */
-const MAKE_LINK = /\/avtomobili\/s_probegom\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+/**
+ * Ссылка на марку в каталоге: `/all/avtomobili/s_probegom/bmw-ASgBAgICAkSGFMjmAeC2DeSXKA`.
+ * Число после дефиса — внутренний идентификатор категории Авито; в справочник он не нужен,
+ * иначе марка записывалась как `bmw-asgbagicak-sgfmjmaec2ddesxka` и не совпадала ни с чем.
+ */
+const MAKE_LINK = /\/avtomobili\/s_probegom\/([a-z0-9_-]+?)(?:-ASg[A-Za-z0-9]{2,})?(?:[/?#]|$)/i;
 
-/** Список городов Авито. */
-export const REGIONS_URL = `${BASE}/sitemap/geo`;
+/**
+ * Список городов Авито — страница «Список городов Авито» (`/regions`): в ней ссылки вида
+ * `https://www.avito.ru/moskva` с человеческим названием рядом. Раньше здесь был адрес
+ * `/sitemap/geo` — его больше нет, и города не собирались ни разу.
+ */
+export const REGIONS_URL = `${BASE}/regions`;
 
-/** Ссылка на город: `/moskva/avtomobili/…` (город — первый сегмент пути). */
-const REGION_LINK = /^https?:\/\/(?:www\.)?avito\.ru\/([a-z0-9_-]+)\/avtomobili\//i;
+/** Ссылка на город: `/moskva`, `/sankt-peterburg` — первый сегмент адреса. */
+const REGION_LINK = /^https?:\/\/(?:www\.)?avito\.ru\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
 
 /** Ссылка на город без домена (в разметке Авито пути часто относительные). */
 const REGION_LINK_RELATIVE = /^\/([a-z0-9_-]+)\/avtomobili\//i;
@@ -115,23 +123,27 @@ export async function refreshMakeCatalog(): Promise<number> {
 
 /** Снимает список городов Авито (город — первый сегмент адреса списка). */
 export async function refreshRegionCatalog(): Promise<number> {
-  const html = await loadPage(REGIONS_URL, 'a[href*="avtomobili"]');
-  const absolute = parseRegionCatalog(html, REGION_LINK);
-  // Относительные пути ловим отдельно: у них нет домена.
-  const relative = parseRegionCatalog(
-    html.replace(/href="\//g, `href="${BASE}/`),
-    REGION_LINK,
-  );
+  const html = await loadPage(REGIONS_URL, 'a[href*="avito.ru"]');
+  // У страницы «Список городов» ссылки относительные (`/moskva`) и абсолютные
+  // (`https://www.avito.ru/moskva`): приводим их к одному виду, затем разбираем по названию.
+  const normalized = html.replace(/href="\//g, `href="${BASE}/`);
   const bySlug = new Map<string, { slug: string; name: string }>();
-  for (const entry of [...absolute, ...relative]) if (!bySlug.has(entry.slug)) bySlug.set(entry.slug, entry);
-  const entries = [...bySlug.values()];
+  for (const entry of parseCityIndex(normalized, REGION_LINK)) bySlug.set(entry.slug, entry);
+  for (const entry of parseRegionCatalog(normalized, REGION_LINK)) if (!bySlug.has(entry.slug)) bySlug.set(entry.slug, entry);
+  const entries = [...bySlug.values()].filter((e) => !AVITO_NOT_A_CITY.has(e.slug));
   if (entries.length === 0) throw new Error('В справочнике городов Авито не нашлось городов');
   return saveCatalog('avito', 'region', entries);
 }
 
-/** Пора ли пересобрать справочник марок Авито. */
-export function catalogStale(ttlHours = CATALOG_TTL_HOURS): boolean {
-  const at = catalogFetchedAt('avito', 'make');
+/** Ссылки страницы `/regions`, которые городами не являются (разделы самого сайта). */
+const AVITO_NOT_A_CITY = new Set([
+  'all', 'regions', 'rossiya', 'catalog', 'links', 'popular', 'help', 'business', 'brands',
+  'favorites', 'order', 'support', 'legal', 'company', 'blog', 'journal', 'apps', 'vakansii',
+]);
+
+/** Пора ли пересобрать справочник марок (или городов) Авито. */
+export function catalogStale(kind: 'make' | 'region' = 'make', ttlHours = CATALOG_TTL_HOURS): boolean {
+  const at = catalogFetchedAt('avito', kind);
   if (!at) return true;
   return Date.now() - new Date(at).getTime() > ttlHours * 3_600_000;
 }
@@ -167,12 +179,18 @@ async function prepareCatalogs(ctx: ParseContext): Promise<void> {
 
   if (wholeCountry) {
     const saved = loadRegionCatalog('avito').length;
-    if (saved === 0) {
+    // Города пересобираются не только при пустом справочнике: старый список мог быть собран
+    // с несуществующей страницы, и тогда в нём остаются одни slug'и без названий.
+    if (saved === 0 || catalogStale('region')) {
       try {
         const count = await refreshRegionCatalog();
         ctx.log(`Справочник городов Авито: ${count}`);
       } catch (err) {
-        ctx.log(`Справочник городов Авито недоступен (${errorMessage(err)}), обходим всю Россию`);
+        ctx.log(
+          saved > 0
+            ? `Справочник городов Авито не обновлён (${errorMessage(err)}), используем сохранённый: ${saved}`
+            : `Справочник городов Авито недоступен (${errorMessage(err)}), обходим всю Россию`,
+        );
       }
     } else {
       ctx.log(`Справочник городов Авито из базы: ${saved}`);

@@ -13,7 +13,7 @@ import {
   type RateLimitOptions,
 } from './http';
 import { getKnownListingUrls } from '../db/repo';
-import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
+import { SERVICE_SLUGS, catalogFetchedAt, loadMakeCatalog, loadRegionCatalog, parseCityIndex, parseMakeCatalog, parseRegionCatalog, saveCatalog } from './catalog';
 import { dromMakeSlug, DEFAULT_BRANDS } from './brands';
 import { cleanText, extractJsonLd, loadHtml, pickLargestFromSrcset, textWithBreaks } from './html';
 import {
@@ -340,28 +340,56 @@ function rateLimit(cfg: SourceConfig): RateLimitOptions {
 // ---------------------------------------------------------------------------
 
 /** Каталог марок Дрома. */
-export const CATALOG_URL = `${BASE}/all/`;
+/**
+ * Каталог марок Дрома — страница технического каталога `www.drom.ru/catalog/`, а не список
+ * объявлений. Раньше здесь был адрес `auto.drom.ru/all/`: это выдача «все объявления», и всё,
+ * что в ней есть — города из меню, фильтры и разделы — попадало в справочник марок.
+ * Так в журнале появлялись «марки» ufa, chita, omsk, sochi, suv, gbo.
+ */
+export const CATALOG_URL = 'https://www.drom.ru/catalog/';
 
-/** Ссылка на марку в каталоге: `/toyota/`, `/mercedes_benz/`. */
-const MAKE_LINK = /^https?:\/\/(?:www\.)?auto\.drom\.ru\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+/** Ссылка на марку в каталоге: `https://www.drom.ru/catalog/toyota/`, `/catalog/mercedes-benz/`. */
+const MAKE_LINK = /^https?:\/\/(?:www\.)?drom\.ru\/catalog\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
 
-/** Список городов Дрома. */
-export const REGIONS_URL = `${BASE}/geo/`;
+/**
+ * Полный список марок есть только на карте сайта: в каталоге `www.drom.ru/catalog/` показаны
+ * двадцать популярных и ссылка «Показать все». Карта сайта отдаёт все марки одним списком,
+ * поэтому марки снимаются с обеих страниц и объединяются.
+ */
+export const CATALOG_SITEMAP_URL = 'https://www.drom.ru/sitemap/';
 
-/** Ссылка на город: `/moscow/`, `/sankt-peterburg/`. */
-const REGION_LINK = /^https?:\/\/(?:www\.)?auto\.drom\.ru\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+/** Ссылка на марку на карте сайта: `https://auto.drom.ru/toyota/`. */
+const SITEMAP_MAKE_LINK = /^https?:\/\/(?:www\.)?auto\.drom\.ru\/([a-z0-9_-]+)\/?(?:[?#]|$)/i;
+
+/** Список регионов Дрома. */
+export const REGIONS_URL = `${BASE}/cities/`;
+
+/**
+ * Ссылка на регион: `/moscow/`, `/spb/`, `/region22/`. Список городов Дрома — это области
+ * (`region22` — Алтайский край), а не отдельные населённые пункты: `/barnaul/` в нём не
+ * встречается, зато встречается в каждом объявлении. Поэтому города ищутся только в «гео».
+ */
+const REGION_LINK = /^https?:\/\/(?:www\.)?auto\.drom\.ru\/((?:region\d+)|[a-z0-9_-]+)\/?(?:[?#]|$)/i;
 
 /** Сколько часов справочник Дрома считается свежим. */
 export const CATALOG_TTL_HOURS = 24;
+
+/** Служебные фильтры выдачи: ссылки вида `?f=...` и `/suv/`, `/gbo/` — не марки и не города. */
+const FILTER_SLUGS = new Set([
+  'suv', 'gbo', 'elektro', 'gibrid', 'dizel', 'benzin', 'avtomat', 'variator', 'robot', 'mehanika',
+  'polnyj', 'perednij', 'zadnij', 's-probegom', 'novye', 'bez-probega', 's-foto', 'neprodannye',
+]);
 
 /** Служебные пути каталога: не марки (города, новости, справочники и т. п.). */
 const NOT_A_MAKE = new Set([
   'all', 'geo', 'super', 'info', 'news', 'sale', 'used', 'new', 'auto', 'cars', 'sitemap',
   'brands', 'catalog', 'photo', 'review', 'otzyv', 'china', 'moto', 'truck', 'bus', 'parts',
   // Разделы и страны, ссылки на которые есть в каталоге, но марками они не являются.
-  'rossiya', 'moskva', 'sankt-peterburg', 'spb', 'japan', 'korea', 'germany', 'usa',
+  // Городов здесь быть не должно: Москва и Петербург — настоящие адреса обхода (`/moscow/`,
+  // `/spb/`), и, попав в этот список, они вычёркивались ещё и из справочника городов.
+  'rossiya', 'japan', 'korea', 'germany', 'usa',
   'credit', 'insurance', 'strahovka', 'kasko', 'osago', 'vin', 'proverka', 'check',
-  'dealers', 'salon', 'salons', 'magazine', 'zhurnal', 'forum', 'reviews', 'video',
+  'dealers', 'salon', 'salons', 'magazine', 'zhurnal', 'forum', 'reviews', 'video', 'markets',
 ]);
 
 /**
@@ -370,15 +398,48 @@ const NOT_A_MAKE = new Set([
  * город, попавший в каталог марок, отделяется по уже собранному справочнику городов.
  * Служебные пути отсекаются списком NOT_A_MAKE.
  */
-function parseDromCatalog(html: string, kind: 'make' | 'region') {
-  const makes = new Set(loadMakeCatalog('drom').map((m) => m.slug));
+export function parseDromCatalog(
+  html: string,
+  kind: 'make' | 'region',
+  // Справочники можно передать снаружи (тесты): иначе функция читает базу.
+  deps: { makes?: Set<string>; cities?: Set<string> } = {},
+) {
+  const makes = deps.makes ?? new Set(loadMakeCatalog('drom').map((m) => m.slug));
   if (kind === 'region') {
+    // Первый путь — список регионов (`/cities/`): у каждой ссылки русское название,
+    // а не только slug. Второй — запасной, если разметка поменялась.
+    const indexed = parseCityIndex(html, REGION_LINK);
+    const regions = indexed.length > 0 ? indexed : parseRegionCatalog(html, REGION_LINK);
     // У Дрома и марки, и города — ссылки вида `/слово/`. Если марка попала в города,
     // план обхода получается `/audi/kia/` и площадка отвечает 404 — так и было.
-    return parseRegionCatalog(html, REGION_LINK).filter((e) => !NOT_A_MAKE.has(e.slug) && !makes.has(e.slug));
+    return regions.filter((e) => isDromRegion(e, makes));
   }
-  const cities = new Set(loadRegionCatalog('drom').map((r) => r.slug));
-  return parseMakeCatalog(html, MAKE_LINK).filter((e) => !NOT_A_MAKE.has(e.slug) && !cities.has(e.slug));
+  // В каталоге `www.drom.ru/catalog/` ссылка на марку — `/catalog/<марка>/`; служебные
+  // (`/catalog/chinese/`, `/catalog/lcv/`) отсекаются списком.
+  const cities = deps.cities ?? new Set(loadRegionCatalog('drom').map((r) => r.slug));
+  return parseMakeCatalog(html, MAKE_LINK).filter(
+    (e) => !NOT_A_MAKE.has(e.slug) && !SERVICE_SLUGS.has(e.slug) && !cities.has(e.slug),
+  );
+}
+
+/**
+ * Марка, попавшая в справочник городов, — это `/moscow/kia/`: площадка такого адреса не знает.
+ * Проверка по названию: город у Дрома подписан кириллицей («Алтайский край»), марка — латиницей.
+ * Раньше здесь не было проверки для записей, у которых название = slug (`ufa`, `chita`).
+ */
+const CITY_NAME = /[а-яё]/i;
+
+/** Настоящий город/регион Дрома, а не марка, фильтр или раздел. */
+function isDromRegion(entry: { slug: string; name: string }, makes: Set<string>): boolean {
+  if (!entry.slug || NOT_A_MAKE.has(entry.slug) || makes.has(entry.slug)) return false;
+  // `region22` — область России. Номера 5xx — Казахстан, 7xx — Беларусь: в списке регионов
+  // Дрома они есть, но собирать их объявления в российский обход незачем.
+  const region = /^region(\d+)$/.exec(entry.slug);
+  if (region) return Number(region[1]) <= 200;
+  if (!CITY_NAME.test(entry.name)) return false;
+  // Фильтры выдачи живут отдельными ссылками и кириллицей не подписаны, но на всякий случай.
+  if (FILTER_SLUGS.has(entry.slug)) return false;
+  return true;
 }
 
 async function loadDromPage(url: string): Promise<string> {
@@ -388,10 +449,24 @@ async function loadDromPage(url: string): Promise<string> {
 
 /** Снимает каталог марок Дрома и сохраняет его в базу. */
 export async function refreshMakeCatalog(): Promise<number> {
-  const html = await loadDromPage(CATALOG_URL);
-  const entries = parseDromCatalog(html, 'make') as { slug: string; name: string; modelsCount: number | null }[];
-  if (entries.length === 0) throw new Error('В каталоге Дрома не нашлось марок');
-  return saveCatalog('drom', 'make', entries);
+  const catalog = await loadDromPage(CATALOG_URL);
+  const entries = parseDromCatalog(catalog, 'make') as { slug: string; name: string; modelsCount: number | null }[];
+  // Полный список марок — на карте сайта; каталог даёт только популярные. Если карта сайта
+  // не открылась, работаем с тем, что есть: это лучше, чем ничего.
+  const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
+  try {
+    const sitemap = await loadDromPage(CATALOG_SITEMAP_URL);
+    const cities = new Set(loadRegionCatalog('drom').map((r) => r.slug));
+    for (const make of parseMakeCatalog(sitemap, SITEMAP_MAKE_LINK)) {
+      if (NOT_A_MAKE.has(make.slug) || SERVICE_SLUGS.has(make.slug) || cities.has(make.slug)) continue;
+      if (!bySlug.has(make.slug)) bySlug.set(make.slug, { ...make, modelsCount: null });
+    }
+  } catch {
+    // карта сайта недоступна — остаются марки из каталога
+  }
+  const merged = [...bySlug.values()];
+  if (merged.length === 0) throw new Error('В каталоге Дрома не нашлось марок');
+  return saveCatalog('drom', 'make', merged);
 }
 
 /** Снимает список городов Дрома. */
@@ -529,16 +604,12 @@ function selectModels(cfg: SourceConfig, advance: boolean): { brand: string; mod
 
 /** Города для обхода: явный `region` в настройках → справочник городов Дрома → вся Россия. */
 /** Город у Дрома подписан кириллицей, марка и разделы — латиницей (`rate_car`, `addbull`). */
-function looksLikeCity(entry: { slug: string; name: string }): boolean {
-  return /[а-яё]/i.test(entry.name);
-}
-
 export function regionList(cfg: SourceConfig): string[] {
   const configured = String(cfg.region ?? 'all').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
   if (configured && configured !== 'all' && configured !== 'rossiya') return [configured];
   const makes = new Set(loadMakeCatalog('drom').map((m) => m.slug));
   const catalog = loadRegionCatalog('drom')
-    .filter((r) => looksLikeCity(r) && !makes.has(r.slug) && !NOT_A_MAKE.has(r.slug))
+    .filter((r) => isDromRegion(r, makes))
     .map((r) => r.slug);
   if (catalog.length > 0) return catalog;
   // Пустой список городов лучше мусорного: обходим всю страну, а не «город audi».
@@ -596,7 +667,7 @@ export function cleanRegionCatalog(): number {
   if (entries.length === 0) return 0;
   const makes = new Set(loadMakeCatalog('drom').map((m) => m.slug));
   // Город у Дрома — кириллическое название («Москва»), у марки — латиница. Плюс сверка со справочником марок.
-  const keep = entries.filter((e) => looksLikeCity(e) && !makes.has(e.slug) && !NOT_A_MAKE.has(e.slug));
+  const keep = entries.filter((e) => isDromRegion(e, makes));
   if (keep.length === entries.length || keep.length === 0) return entries.length;
   saveCatalog('drom', 'region', keep.map((r) => ({ slug: r.slug, name: r.name })));
   return keep.length;
