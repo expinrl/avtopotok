@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ProxyPool, isProxyFailure, parseProxyList, probeTunnel } from '../server/parsers/net';
+import { ProxyPool, checkProxy, isProxyFailure, parseProxyList, probeTunnel } from '../server/parsers/net';
 
 describe('parseProxyList', () => {
   it('понимает разные форматы и убирает дубликаты', () => {
@@ -153,19 +153,42 @@ describe('probeTunnel', () => {
 });
 
 describe('проверка пула и VPN-выходов', () => {
-  it('судят одинаково: пул признаёт выход живым, если туннель до Авито встаёт', async () => {
-    // Раньше пул проверял запросом на example.com, а VPN-цикл — туннелем до Авито:
-    // один и тот же выход был «рабочим» в журнале VPN и «недоступным» в пуле.
-    const server = createServer();
-    server.on('connect', (req, socket) =>
-      socket.end(req.url?.startsWith('www.avito.ru') ? 'HTTP/1.1 200 Connection Established\r\n\r\n' : 'HTTP/1.1 403 Forbidden\r\n\r\n'),
-    );
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    const pool = new ProxyPool([url]);
+  it('судят одинаково: пул и VPN-цикл проверяют сквозь туннель — до ответа Авито', async () => {
+    // Раньше пул проверял запросом на example.com, а VPN-цикл — самим фактом CONNECT.
+    // Теперь оба идут дальше: TLS и ответ площадки внутри туннеля.
+    const proxy = await fakeAvitoProxy();
+    const pool = new ProxyPool([proxy.url]);
     await pool.refresh();
     expect(pool.healthy).toBe(1);
-    expect(pool.note(url)).toBe('туннель до Авито есть');
+    expect(pool.note(proxy.url)).toContain('Авито отвечает');
+    proxy.close();
+  });
+
+  it('выход, который отдаёт «туннель есть» и молчит дальше, считается нерабочим', async () => {
+    // Ровно случай из журнала: Xray принял CONNECT и всё, дальше тишина.
+    // Раньше такой выход числился рабочим, и сбор Авито падал уже в браузере.
+    const server = createServer();
+    server.on('connect', (_req, socket) => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      // Дальше не отвечаем: TLS-рукопожатие не состоится.
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const result = await probeTunnel(url, 'www.avito.ru:443', 3_000, { tls: true, host: 'www.avito.ru' });
+    expect(result.ok).toBe(false);
+    expect(result.note).toContain('TLS');
+    expect(await checkProxy(url, 3_000)).toBe(false);
+    server.close();
+  });
+
+  it('без сквозной проверки видно ровно «туннель есть» — так и появлялась путаница', async () => {
+    const server = createServer();
+    server.on('connect', (_req, socket) => socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const shallow = await probeTunnel(url, 'www.avito.ru:443', 2_000);
+    expect(shallow.ok).toBe(true);
+    expect(shallow.note).toBe('туннель есть');
     server.close();
   });
 });
@@ -193,3 +216,48 @@ describe('отказ площадки не убивает живой выход'
     expect(pool.pick('www.avito.ru')).toBeNull();
   });
 });
+
+/**
+ * Локальный «российский выход»: прокси, который на CONNECT до Авито открывает туннель и
+ * внутри него отвечает TLS-сертификатом и HTTP-ответом. Так проверяется сквозная проверка.
+ */
+async function fakeAvitoProxy(): Promise<{ url: string; close: () => void }> {
+  const { generateKeyPairSync, randomBytes } = await import('node:crypto');
+  const tls = await import('node:tls');
+  const { readFileSync, writeFileSync, rmSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const dir = `/tmp/fake-avito-${process.pid}`;
+  const key = `${dir}-key.pem`;
+  const cert = `${dir}-cert.pem`;
+  try {
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-keyout', key, '-out', cert, '-subj', '/CN=www.avito.ru',
+    ], { stdio: 'ignore' });
+  } catch {
+    // Без openssl тест не имеет смысла — пропускаем через тривиальный сертификат.
+    void generateKeyPairSync; void randomBytes;
+    throw new Error('для теста нужен openssl');
+  }
+  const server = createServer();
+  server.on('connect', (_req, socket) => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    const secure = new tls.TLSSocket(socket, {
+      isServer: true,
+      key: readFileSync(key),
+      cert: readFileSync(cert),
+    });
+    secure.on('data', () => secure.write('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+    secure.on('error', () => undefined);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  return {
+    url,
+    close: () => {
+      server.close();
+      rmSync(key, { force: true });
+      rmSync(cert, { force: true });
+    },
+  };
+}

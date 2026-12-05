@@ -43,25 +43,53 @@ describe('пул выходов', () => {
   it('мёртвый адрес признаётся недоступным с причиной, живой — доступным', async () => {
     const { ProxyPool } = await import('../server/parsers/net');
     // Прокси, который встаёт только до Авито (как настоящий Xray), и закрытый порт.
-    const server = createServer();
-    server.on('connect', (req, socket) =>
-      socket.end(
-        req.url?.startsWith('www.avito.ru')
-          ? 'HTTP/1.1 200 Connection Established\r\n\r\n'
-          : 'HTTP/1.1 502 Bad Gateway\r\n\r\n',
-      ),
-    );
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const good = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const proxy = await fakeAvitoProxy();
     const dead = 'http://127.0.0.1:9';
-    const pool = new ProxyPool([good, dead]);
+    const pool = new ProxyPool([proxy.url, dead]);
     await pool.refresh();
     expect(pool.healthy).toBe(1);
-    expect(pool.note(good)).toContain('туннель');
+    expect(pool.note(proxy.url)).toContain('Авито');
     expect(pool.note(dead)).not.toBe('');
-    server.close();
+    proxy.close();
   });
 });
+
+/**
+ * Локальный выход, который пускает до Авито и отвечает внутри туннеля TLS + HTTP:
+ * так проверяется сквозная проверка пула (туннель → TLS → ответ площадки).
+ */
+async function fakeAvitoProxy(): Promise<{ url: string; close: () => void }> {
+  const tls = await import('node:tls');
+  const { readFileSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const key = `/tmp/fake-pool-${process.pid}-key.pem`;
+  const cert = `/tmp/fake-pool-${process.pid}-cert.pem`;
+  execFileSync(
+    'openssl',
+    ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-keyout', key, '-out', cert, '-subj', '/CN=www.avito.ru'],
+    { stdio: 'ignore' },
+  );
+  const server = createServer();
+  server.on('connect', (req, socket) => {
+    if (!req.url?.startsWith('www.avito.ru')) {
+      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+      return;
+    }
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    const secure = new tls.TLSSocket(socket, { isServer: true, key: readFileSync(key), cert: readFileSync(cert) });
+    secure.on('data', () => secure.write('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+    secure.on('error', () => undefined);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    close: () => {
+      server.close();
+      rmSync(key, { force: true });
+      rmSync(cert, { force: true });
+    },
+  };
+}
 
 describe('новые умолчания', () => {
   it('поднимает сохранённые 20 деталей до новой нормы и не трогает свой выбор', async () => {

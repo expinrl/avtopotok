@@ -1,5 +1,6 @@
 import { ProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { connect as netConnect } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import { config } from '../config';
 
 let dispatcher: ProxyAgent | undefined | null = null;
@@ -188,7 +189,7 @@ export class ProxyPool {
       due.map(async (entry) => {
         const was = entry.ok;
         const ok = await this.check(entry.url);
-        this.notes.set(entry.url, ok ? 'туннель до Авито есть' : 'туннель до Авито не встал');
+        this.notes.set(entry.url, ok ? 'Авито отвечает по туннелю' : 'выход не пропускает до Авито');
         entry.tunnel = ok;
         if (ok) {
           entry.ok = true;
@@ -222,7 +223,7 @@ function agentFor(proxyUrl: string): ProxyAgent {
  * «рабочих выходов: 6 из 12» и сразу следом «доступно 0 из 6».
  */
 export async function checkProxy(proxyUrl: string, timeoutMs = 6_000): Promise<boolean> {
-  const result = await probeTunnel(proxyUrl, 'www.avito.ru:443', timeoutMs);
+  const result = await probeTunnel(proxyUrl, 'www.avito.ru:443', timeoutMs, { tls: true, host: 'www.avito.ru' });
   return result.ok;
 }
 
@@ -232,15 +233,28 @@ export async function checkProxy(proxyUrl: string, timeoutMs = 6_000): Promise<b
  * секунд на загрузку страницы в Chromium. Что именно отдаёт Авито по TLS, проверяет браузер —
  * но только у тех выходов, что прошли эту проверку.
  */
-export function probeTunnel(proxyUrl: string, target = 'www.avito.ru:443', timeoutMs = 6_000): Promise<{ ok: boolean; note: string; ms: number }> {
+export function probeTunnel(
+  proxyUrl: string,
+  target = 'www.avito.ru:443',
+  timeoutMs = 6_000,
+  /**
+   * Проверить работу насквозь: после установки туннеля выполнить в нём TLS-рукопожатие и
+   * HTTP-запрос (по умолчанию — HEAD /). `ok` тогда значит «Авито действительно ответило»,
+   * а не «локальный Xray согласился открыть туннель». Это и было причиной «туннель есть,
+   * но не работает»: Xray отвечал «туннель есть» и когда сервер выхода уже мёртв.
+   */
+  via: { tls: boolean; host: string } = { tls: false, host: '' },
+): Promise<{ ok: boolean; note: string; ms: number; stage?: 'tunnel' | 'tls' | 'http' }> {
   return new Promise((resolve) => {
     const started = Date.now();
-    const done = (ok: boolean, note: string) => {
+    const done = (ok: boolean, note: string, stage?: 'tunnel' | 'tls' | 'http') => {
       settled = true;
       socket.destroy();
-      resolve({ ok, note, ms: Date.now() - started });
+      resolve({ ok, note, ms: Date.now() - started, stage });
     };
     let settled = false;
+    /** Где сейчас проверка: туннель → TLS → ответ площадки. */
+    let stage: 'tunnel' | 'tls' | 'http' = 'tunnel';
     let socket: ReturnType<typeof netConnect>;
     try {
       const parsed = new URL(proxyUrl);
@@ -249,16 +263,61 @@ export function probeTunnel(proxyUrl: string, target = 'www.avito.ru:443', timeo
       resolve({ ok: false, note: (err as Error).message, ms: Date.now() - started });
       return;
     }
-    socket.setTimeout(timeoutMs, () => done(false, `таймаут ${Math.round(timeoutMs / 1000)} с`));
+    // Сообщаем не просто «таймаут», а на каком шаге он наступил: «туннель есть, но TLS молчит» —
+    // это именно то состояние, которое раньше выглядело как рабочий выход.
+    socket.setTimeout(timeoutMs, () => {
+      const seconds = Math.round(timeoutMs / 1000);
+      if (stage === 'tls') done(false, `туннель есть, но TLS не ответил за ${seconds} с`, 'tls');
+      else if (stage === 'http') done(false, `туннель и TLS есть, но ответа Авито нет за ${seconds} с`, 'http');
+      else done(false, `таймаут ${seconds} с`, 'tunnel');
+    });
     socket.once('connect', () => {
       socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
       let buffer = '';
       socket.on('data', (chunk: Buffer) => {
+        if (stage !== 'tunnel') return;
         buffer += chunk.toString('latin1');
         const line = buffer.split('\r\n')[0];
         if (!/^\S+ \d{3}/.test(line)) return;
         const code = Number(line.split(' ')[1]);
-        done(code === 200, code === 200 ? 'туннель есть' : `прокси ответил HTTP ${code}`);
+        if (code !== 200) {
+          done(false, `прокси ответил HTTP ${code}`, 'tunnel');
+          return;
+        }
+        if (!via.tls) {
+          done(true, 'туннель есть', 'tunnel');
+          return;
+        }
+        // Туннель открыт — теперь проверяем его насквозь: TLS и ответ площадки.
+        stage = 'tls';
+        socket.removeAllListeners('data');
+        // Проверяем не подлинность сертификата, а то, что туннель действительно ведёт на Авито:
+        // самоподписанный сертификат от подмены в публичном Wi-Fi здесь ничего не защищает,
+        // а рукопожатие и ответ площадки — защищают от «мёртвого» выхода.
+        const secure = tlsConnect({ socket, servername: via.host, rejectUnauthorized: false });
+        secure.once('error', (err) => {
+          const code = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+          done(false, `туннель есть, но TLS не прошёл: ${code}`, 'tls');
+        });
+        secure.once('secureConnect', () => {
+          stage = 'http';
+          secure.write(`HEAD / HTTP/1.1\r\nHost: ${via.host}\r\nConnection: close\r\n\r\n`);
+        });
+        let head = '';
+        secure.on('data', (chunk: Buffer) => {
+          if (stage !== 'http') return;
+          head += chunk.toString('latin1');
+          const status = /^HTTP\/1\.[01] (\d{3})/.exec(head);
+          if (!status) return;
+          const httpCode = Number(status[1]);
+          // 403/429/503 — площадка ответила и отказала; это тоже живой туннель.
+          done(
+            httpCode > 0,
+            httpCode < 400 ? 'Авито ответило по туннелю' : `Авито ответило HTTP ${httpCode}`,
+            'http',
+          );
+          secure.destroy();
+        });
       });
     });
     socket.once('error', (err) => {

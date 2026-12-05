@@ -710,11 +710,15 @@ export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
 
     // Этап 1: туннель. Дёшево (миллисекунды на выход) и отсекает мёртвые конфиги,
     // не запуская для них браузер: раньше каждый из них стоил до 45 секунд.
-    const probe = tunnelProbe ?? ((proxyUrl: string) => probeTunnel(proxyUrl));
+    // Проверка сквозная: туннель → TLS → ответ Авито. «Локальный Xray открыл туннель» —
+    // не доказательство: он отвечает 200 и когда сервер выхода уже мёртв.
+    const probe =
+      tunnelProbe ??
+      ((proxyUrl: string) => probeTunnel(proxyUrl, 'www.avito.ru:443', 8_000, { tls: true, host: 'www.avito.ru' }));
     const tunnelled = await mapLimit(ready, Math.max(8, config.vpnCheckConcurrency * 4), async (item) => {
       const result = await probe(localProxy(item.port));
       if (!result.ok) {
-        log(`выход ${item.name} (:${item.port}) не поднялся — ${result.note} (${result.ms} мс)`);
+        log(`выход ${item.name} (:${item.port}) не дошёл до Авито — ${result.note} (${result.ms} мс)`);
         // Проверен, но мёртв: прогресс файла тоже двигается, иначе «проверено» не дойдёт до конца.
         recordProgress(item.name, false);
         return null;
@@ -723,7 +727,10 @@ export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
     });
     const alive = tunnelled.filter((item): item is VpnConfig => item != null);
     state.tunnels = alive.length;
-    log(`туннель встал у ${alive.length} из ${ready.length} выходов за ${Math.round((Date.now() - started) / 1000)} с`);
+    log(
+      `до Авито дошли ${alive.length} из ${ready.length} выходов за ${Math.round((Date.now() - started) / 1000)} с ` +
+        '(проверка сквозная: туннель → TLS → ответ площадки)',
+    );
 
     if (alive.length === 0) {
       state.lastError = 'Ни один выход не поднялся: конфиги в подписках нерабочие или подписки недоступны';
