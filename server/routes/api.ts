@@ -33,7 +33,7 @@ import {
 import { formatLogEntry } from '../parsers/logs';
 import { config } from '../config';
 import { proxyPoolStatus } from '../parsers/net';
-import { checkSubscriptionFile, refreshVpnNow, vpnState } from '../parsers/vpn-manager';
+import { checkSubscriptionFile, refreshVpnNow, vpnState, xrayPath } from '../parsers/vpn-manager';
 import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog } from '../parsers/catalog';
 import * as dromCatalog from '../parsers/drom';
 import * as avitoCatalog from '../parsers/avito';
@@ -425,6 +425,14 @@ apiRouter.post('/vpn/files/refresh', async (req, res) => {
   const url = typeof req.body?.url === 'string' ? req.body.url : '';
   if (!url) {
     res.status(400).json({ error: 'Не указан файл подписки' });
+    return;
+  }
+  // Проверить файл без Xray невозможно. Раньше сервер всё равно отвечал «запущено»,
+  // и кнопка у файла выглядела как обновление всей карточки: ничего не происходило.
+  if (!xrayPath()) {
+    res.status(400).json({
+      error: 'Бинарник Xray не найден: положите его в vendor/xray/xray или задайте XRAY_PATH',
+    });
     return;
   }
   if (req.query.wait === 'true') {

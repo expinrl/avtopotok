@@ -170,6 +170,36 @@ describe('проверка одного файла подписки', () => {
     const info = vpnState().subscriptionsInfo.find((entry) => entry.url === A);
     expect(info?.checked ?? 0).toBe(0);
   });
+
+  it('не прокручивает счётчики и не ставит «проверяется» остальным файлам', async () => {
+    const { loadConfigs, setSubscriptions, vpnState } = await import('../server/parsers/vpn-manager');
+    const A = 'https://example.test/a.txt';
+    const B = 'https://example.test/b.txt';
+    setSubscriptions([A, B], {
+      [A]: ['vless://1@h1:443?security=reality&sni=x&pbk=k&type=tcp#a1'].join('\n'),
+      [B]: ['vless://2@h2:443?security=reality&sni=x&pbk=k&type=tcp#b1'].join('\n'),
+    });
+    // Общий цикл разобрал оба файла — у обоих появились счётчики и отметка проверки.
+    await loadConfigs(undefined, { advance: false });
+    const before = vpnState().subscriptionsInfo.map((entry) => ({ ...entry }));
+    expect(before).toHaveLength(2);
+
+    // Нажали «обновить» у одного файла: остальные должны остаться ровно как были.
+    const picked = await loadConfigs(A, { advance: false });
+    expect(picked.length).toBeGreaterThan(0);
+    const after = vpnState().subscriptionsInfo;
+    const a = after.find((entry) => entry.url === A)!;
+    const b = after.find((entry) => entry.url === B)!;
+    const bBefore = before.find((entry) => entry.url === B)!;
+    // «Проверяется сейчас» — только у того файла, который нажали.
+    expect(a.checking).toBe(true);
+    expect(b.checking).toBe(false);
+    // Счётчики чужого файла не сброшены и не изменены.
+    expect(b.checked).toBe(bBefore.checked);
+    expect(b.done).toBe(bBefore.done);
+    expect(b.working).toBe(bBefore.working);
+    expect(b.checkedAt).toBe(bBefore.checkedAt);
+  });
 });
 
 describe('все файлы репозитория подписок', () => {

@@ -362,6 +362,30 @@ function CatalogPanel({ items, problems }: { items: CatalogState[]; problems: { 
  */
 function VpnPanel({ state }: { state: VpnState }) {
   const queryClient = useQueryClient();
+  /**
+   * Проверка одного файла идёт в фоне (сервер отвечает сразу). Пока она идёт, состояние
+   * подтягиваем по таймеру — иначе «проверено / рабочих» у файла стояли бы на месте,
+   * и было не видно, что кнопка сработала. Остальные файлы это не трогает: сервер
+   * обновляет счётчики только у проверяемого файла.
+   */
+  const oneFile = useMutation({
+    mutationFn: (url: string) => api.refreshVpnFile(url),
+    // Сразу после ответа «запущено» перечитываем состояние: у файла должна появиться
+    // отметка «проверяется», не дожидаясь таймера.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
+  });
+  const activeFile = oneFile.isPending ? oneFile.variables : null;
+  // Тот же запрос, что у страницы выше (['sources']): таймер обновляет именно его,
+  // поэтому и карточка источников, и счётчики файлов видят один и тот же прогресс.
+  // Условие — «состояние говорит, что что-то проверяется» (своя кнопка, другой файл,
+  // общий цикл) или нажатая кнопка ещё ждёт ответа сервера.
+  useQuery({
+    queryKey: ['sources'],
+    queryFn: ({ signal }) => api.sources(signal),
+    enabled: oneFile.isPending || state.running || state.subscriptionsInfo.some((info) => info.checking),
+    refetchInterval: 3000,
+    staleTime: 0,
+  });
   const refresh = useMutation({
     mutationFn: () => api.refreshVpn(),
     onSuccess: (data) => {
@@ -371,10 +395,6 @@ function VpnPanel({ state }: { state: VpnState }) {
       void queryClient.invalidateQueries({ queryKey: ['sources'] });
     },
   });
-  const oneFile = useMutation({
-    mutationFn: (url: string) => api.refreshVpnFile(url),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
-  });
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white px-4 py-4 text-sm shadow-sm">
@@ -383,8 +403,13 @@ function VpnPanel({ state }: { state: VpnState }) {
           <Shield className="h-4 w-4 text-emerald-600" />
           Бесплатные российские выходы
         </div>
+        {/* Крутится только своя проверка (все файлы) или общий цикл сервера.
+            Проверка одного файла — это не «Проверить все»: она не должна
+            выглядеть как обновление всей карточки. */}
         <button className="btn-secondary" onClick={() => refresh.mutate()} disabled={refresh.isPending || state.running}>
-          <RefreshCw className={refresh.isPending || state.running ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+          <RefreshCw
+            className={refresh.isPending || (state.running && !activeFile) ? 'h-4 w-4 animate-spin' : 'h-4 w-4'}
+          />
           Проверить все
         </button>
       </div>
@@ -455,7 +480,9 @@ function VpnPanel({ state }: { state: VpnState }) {
                     type="button"
                     className="btn-ghost shrink-0"
                     title={`Проверить этот файл: ${name}`}
-                    disabled={checking || state.running}
+                    // Проверка другого файла или общий цикл по чужим файлам не должны
+                    // гасить эту кнопку: нажатие относится только к своему файлу.
+                    disabled={checking || (state.running && !activeFile)}
                     onClick={() => oneFile.mutate(info.url)}
                   >
                     <RefreshCw className={checking ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
@@ -467,6 +494,13 @@ function VpnPanel({ state }: { state: VpnState }) {
         </ul>
       )}
 
+      {/* Ошибка именно этой кнопки — у своего файла, а не «что-то не так со всей карточкой». */}
+      {oneFile.isError && (
+        <p className="mt-1 text-rose-600">
+          Не удалось проверить файл {(oneFile.variables ?? '').split('/').pop() ?? ''}:{' '}
+          {(oneFile.error as Error).message}
+        </p>
+      )}
       {state.lastError && <p className="mt-1 text-rose-600">Ошибка: {state.lastError}</p>}
       <p className="mt-1 text-xs text-slate-500">
         Последняя проверка: {state.lastRunAt ? formatDateTime(new Date(state.lastRunAt).toISOString()) : 'ещё не было'}

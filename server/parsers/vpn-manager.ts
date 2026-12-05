@@ -481,6 +481,12 @@ export async function loadConfigs(
         .map((url) => info.find((entry) => entry.url === url) ?? state.subscriptionsInfo.find((entry) => entry.url === url))
         .filter((entry): entry is VpnState['subscriptionsInfo'][number] => Boolean(entry))
     : info;
+  // «Проверяется сейчас» — только у того файла, который действительно проверяют.
+  // Иначе кнопка у одного файла прокручивала счётчики и галочки у всех подписок:
+  // казалось, что нажатие обновляет всю карточку.
+  for (const entry of state.subscriptionsInfo) {
+    entry.checking = onlyFile ? entry.url === onlyFile : false;
+  }
   state.configs = picked.length;
   if (all.length > config.vpnMaxConfigs) {
     log(
@@ -642,8 +648,10 @@ async function browserCheck(port: number): Promise<{ cards: number; status: numb
  * «рабочих» — только у тех, что прошли. Нужен, чтобы в интерфейсе счётчик шёл, а не появлялся
  * одним числом в конце.
  */
-function recordProgress(name: string, ok: boolean): void {
+function recordProgress(name: string, ok: boolean, onlyFile?: string): void {
   const url = fileOf.get(name);
+  // При проверке одного файла счётчики остальных не двигаем: их выходы в этом цикле не проверялись.
+  if (onlyFile && url !== onlyFile) return;
   const info = state.subscriptionsInfo.find((entry) => entry.url === url);
   if (!info) return;
   info.done += 1;
@@ -720,7 +728,7 @@ export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
       if (!result.ok) {
         log(`выход ${item.name} (:${item.port}) не дошёл до Авито — ${result.note} (${result.ms} мс)`);
         // Проверен, но мёртв: прогресс файла тоже двигается, иначе «проверено» не дойдёт до конца.
-        recordProgress(item.name, false);
+        recordProgress(item.name, false, onlyFile);
         return null;
       }
       return item;
@@ -803,7 +811,7 @@ export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
         };
       }
       // Инкремент по ходу: «на проверке 12 · проверено 5 · рабочих 4» растёт, пока идёт цикл.
-      recordProgress(item.name, result.ok);
+      recordProgress(item.name, result.ok, onlyFile);
       return result;
     });
 
@@ -829,14 +837,15 @@ export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
     state.ports = checks.filter((c) => c.ok).map((c) => c.port);
     state.lastError = null;
     tallyByFile();
-    for (const info of state.subscriptionsInfo) {
-      if (info.checking) {
-        info.checking = false;
-        info.checkedAt = Date.now();
-      }
+    // Итоги пишем только тем файлам, чьи выходы были в этом цикле. При проверке одного файла
+    // остальные остаются ровно такими, какими были: их выходы никто не смотрел.
+    const touched = onlyFile ? state.subscriptionsInfo.filter((info) => info.url === onlyFile) : state.subscriptionsInfo;
+    for (const info of touched) {
+      info.checking = false;
+      info.checkedAt = Date.now();
     }
     // tunneled — сколько выходов файла вообще поднялись (туннель), даже если браузер их не смотрел.
-    for (const info of state.subscriptionsInfo) {
+    for (const info of touched) {
       const inPool = state.checks.filter((c) => c.file === info.url && c.ok).length;
       info.tunneled = inPool;
       // Точный итог цикла по файлу: сколько его выходов попало в пул, и что проверка дошла до конца.
@@ -849,7 +858,7 @@ export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
     const verified = checks.filter((c) => !c.note.startsWith('туннель есть, браузером'));
     const opened = verified.filter((c) => c.ok);
     const browserFailed = verified.filter((c) => !c.ok);
-    for (const info of state.subscriptionsInfo) {
+    for (const info of touched) {
       if (!info.ok) continue;
       const name = info.url.split('/').pop() ?? info.url;
       logSource(
@@ -958,6 +967,13 @@ export async function checkSubscriptionFile(url: string): Promise<number[]> {
     return await refreshVpnExits(url);
   } finally {
     state.checkingFile = null;
+    // Отметка «проверяется» не должна залипать, если цикл прервался (например, ни один
+    // выход не поднялся и цикл вышел раньше, чем сбросил её сам).
+    const info = state.subscriptionsInfo.find((entry) => entry.url === url);
+    if (info?.checking) {
+      info.checking = false;
+      info.checkedAt = Date.now();
+    }
   }
 }
 
