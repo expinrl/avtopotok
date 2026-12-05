@@ -169,3 +169,27 @@ describe('проверка пула и VPN-выходов', () => {
     server.close();
   });
 });
+
+describe('отказ площадки не убивает живой выход', () => {
+  it('после отказа Авито пул продолжает выдавать выходы и не говорит «прокси нет»', async () => {
+    // Ровно ситуация из лога: туннель встаёт у всех шести, Авито отвечает капчей/IP-блоком —
+    // раньше такой выход помечался мёртвым, пул пустел, и сбор падал с «нет доступных прокси».
+    const pool = new ProxyPool(['http://a:1', 'http://b:2'], async () => true);
+    await pool.refresh();
+    expect(pool.healthy).toBe(2);
+
+    for (const url of ['http://a:1', 'http://b:2']) pool.report(url, false, 'site');
+    expect(pool.healthy).toBe(0); // для сбора сейчас не годен ни один
+    expect(pool.snapshot().every((entry) => entry.tunnel)).toBe(true); // но туннель жив
+
+    // Повтор запроса всё равно уходит через выход, а не в тупик «прокси нет».
+    expect(pool.pick('www.avito.ru')).not.toBeNull();
+    expect(pool.pick('www.avito.ru', new Set(['http://a:1']))).toBe('http://b:2');
+  });
+
+  it('мёртвый туннель исключается совсем', async () => {
+    const pool = new ProxyPool(['http://a:1'], async () => false);
+    await pool.refresh();
+    expect(pool.pick('www.avito.ru')).toBeNull();
+  });
+});

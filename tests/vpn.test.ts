@@ -94,14 +94,34 @@ describe('ProxyPool.setUrls', () => {
     await pool.refresh();
     pool.report('http://1.1.1.1:1', false);
     expect(pool.snapshot()).toEqual([
-      { url: 'http://1.1.1.1:1', ok: false, failures: 1, checkedAt: expect.any(Number) },
-      { url: 'http://2.2.2.2:2', ok: true, failures: 0, checkedAt: expect.any(Number) },
+      {
+        url: 'http://1.1.1.1:1',
+        ok: false,
+        failures: 1,
+        checkedAt: expect.any(Number),
+        // Отказ площадки: туннель жив, но адрес под капчей/IP-блоком.
+        tunnel: true,
+        site: false,
+      },
+      {
+        url: 'http://2.2.2.2:2',
+        ok: true,
+        failures: 0,
+        checkedAt: expect.any(Number),
+        tunnel: true,
+        // Площадку ещё не спрашивали: туннель есть, «работает для сбора» — пока не подтверждено.
+        site: false,
+      },
     ]);
 
     pool.setUrls(['http://1.1.1.1:1', 'http://127.0.0.1:20123']);
     expect(pool.size).toBe(2);
     expect(pool.healthy).toBe(0);
-    expect(pool.pick('www.avito.ru')).toBeNull();
+    // Отвергнутый площадкой выход всё равно пробуем: отказ часто временный, а «прокси нет» —
+    // это тупик, из которого сбор не выходит до следующего цикла проверки.
+    expect(pool.pick('www.avito.ru')).toBe('http://1.1.1.1:1');
+    // Непроверенный адрес — тоже кандидат: пул только что пересобрали.
+    expect(pool.pick('www.avito.ru', new Set(['http://1.1.1.1:1']))).toBe('http://127.0.0.1:20123');
 
     await pool.refresh();
     expect(pool.healthy).toBe(2);

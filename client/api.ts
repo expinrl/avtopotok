@@ -216,7 +216,11 @@ export const api = {
   sources(signal?: AbortSignal): Promise<{
     items: SourceStatus[];
     respectRobots: boolean;
-    proxy: { total: number; healthy: number; proxies: { url: string; ok: boolean; note?: string }[] };
+    proxy: {
+      total: number;
+      healthy: number;
+      proxies: { url: string; ok: boolean; note?: string; tunnel?: boolean; site?: boolean }[];
+    };
     vpn?: VpnState;
     /** Площадки, которые ходят через пул прокси (PROXY_FOR_SOURCES). */
     proxySources?: string[];

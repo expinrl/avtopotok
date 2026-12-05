@@ -1,6 +1,6 @@
 import { config } from '../config';
 import { robots, RobotsDisallowedError } from './robots';
-import { pickProxy, reportProxy, siteFetch, siteTimeoutMs, type HttpResponse } from './net';
+import { pickProxy, poolSummary, proxyPoolStatus, reportProxy, siteFetch, siteTimeoutMs, type HttpResponse } from './net';
 import { browserAvailable, browserFetch, isNetworkFailure, isProxyBlocked, markProxyBlocked } from './browser';
 
 export { RobotsDisallowedError };
@@ -380,7 +380,9 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
         opts.log?.(`Отказ: ${blocked} (HTTP ${res.status}, ${(res.text.length / 1024).toFixed(0)} КБ)${proxy ? ` — прокси ${proxy.replace(/^https?:\/\//, '')} исключён` : ''}`);
         if (proxy) {
           markProxyBlocked(proxy);
-          reportProxy(proxy, false);
+          // Отказ площадки: туннель жив, но адрес попал под капчу/IP-блок. Пул исключит его
+          // из первых попыток, но не будет считать мёртвым туннель.
+          reportProxy(proxy, false, 'site');
         }
         lastBlocked = new SourceBlockedError(blocked, res.status, false);
         lastError = lastBlocked;
@@ -398,10 +400,11 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
       if (err instanceof HttpStatusError) throw err;
       opts.log?.(`Сбой сети${proxy ? ` через прокси ${proxy.replace(/^https?:\/\//, '')}` : ''}: ${errorMessage(err)}`);
       if (proxy) {
-        reportProxy(proxy, false);
+        const network = isNetworkFailure(err);
+        reportProxy(proxy, false, network ? 'network' : 'site');
         // Обрыв соединения — это мёртвый выход, а не каприз площадки: на минуту исключаем его,
         // чтобы следующие попытки шли через другой адрес, а не тратили 30–45 с на тот же труп.
-        if (isNetworkFailure(err)) markProxyBlocked(proxy, 10);
+        if (network) markProxyBlocked(proxy, 10);
       }
       networkFailures++;
       lastError = err;
@@ -431,7 +434,14 @@ async function fetchViaBrowser(url: string, host: string, opts: FetchTextOptions
   }
   if (lastBlocked) throw lastBlocked;
   if (needsProxy && tried.size === 0) {
-    throw new SourceBlockedError('Нет доступных российских прокси для Авито: добавьте адреса в HTTPS_PROXY_LIST');
+    // Честная причина: пул может быть не пуст, а «непригоден по мнению пула» — и это разные вещи.
+    const total = proxyPoolStatus().total;
+    throw new SourceBlockedError(
+      total > 0
+        ? `Все ${total} выходов из пула помечены нерабочими (${poolSummary()}): ` +
+          'проверьте VPN-выходы кнопкой «Проверить сейчас» в блоке «Бесплатные российские выходы»'
+        : 'Нет доступных российских прокси для Авито: добавьте адреса в HTTPS_PROXY_LIST',
+    );
   }
   // Обрыв связи (таймаут прокси и т. п.) блокировкой не считается: вызывающий код продолжит работу.
   throw new HttpStatusError(`Сетевая ошибка при загрузке страницы в браузере: ${errorMessage(lastError)}`, 0);

@@ -48,9 +48,18 @@ export function parseProxyList(raw: string | null | undefined): string[] {
 
 export interface ProxyState {
   url: string;
+  /**
+   * Годен ли выход для работы. Ставится false и проверкой туннеля, и отказом площадки:
+   * раньше отказ Авито («проблема с IP») сразу выкидывал живой выход из пула — и запрос
+   * падал с «нет доступных российских прокси», хотя туннель у тех же адресов вставал.
+   */
   ok: boolean;
   failures: number;
   checkedAt: number;
+  /** Туннель до Авито встаёт (живой ли конфиг Xray). */
+  tunnel: boolean;
+  /** Последний раз площадка ответила без капчи/«проблемы с IP» (работает ли выход для сбора). */
+  site: boolean;
 }
 
 export type ProxyChecker = (url: string) => Promise<boolean>;
@@ -65,7 +74,14 @@ export class ProxyPool {
   private cursor = 0;
 
   constructor(urls: string[], private readonly check: ProxyChecker = checkProxy) {
-    this.entries = urls.map((url) => ({ url, ok: false, failures: 0, checkedAt: 0 }));
+    this.entries = urls.map((url) => ({
+      url,
+      ok: false,
+      failures: 0,
+      checkedAt: 0,
+      tunnel: false,
+      site: false,
+    }));
   }
 
   get size(): number {
@@ -80,20 +96,38 @@ export class ProxyPool {
     return this.entries.map((e) => ({ ...e }));
   }
 
-  /** Прокси для хоста; `exclude` — уже испробованные в этом запросе. */
+  /**
+   * Прокси для хоста. Порядок предпочтений:
+   *   1. уже работавший на этой площадке,
+   *   2. живой по туннелю, но площадкой ещё не отвергнутый (например, сайт не проверялся),
+   *   3. остальные живые — в том числе те, что когда-то получили отказ: отказ часто бывает
+   *      временным, и лучше попробовать такой выход ещё раз, чем сообщить «прокси нет».
+   * `exclude` — уже испробованные в этом запросе.
+   */
   pick(host: string, exclude?: ReadonlySet<string>): string | null {
     if (this.entries.length === 0) return null;
+    const usable = (entry: ProxyState) => !exclude?.has(entry.url);
     const current = this.sticky.get(host);
     const currentEntry = current ? this.entries.find((e) => e.url === current) : undefined;
-    if (currentEntry?.ok && !exclude?.has(currentEntry.url)) return currentEntry.url;
+    if (currentEntry?.ok && usable(currentEntry)) return currentEntry.url;
 
-    const n = this.entries.length;
-    for (let i = 0; i < n; i++) {
-      const entry = this.entries[(this.cursor + i) % n];
-      if (!entry.ok || exclude?.has(entry.url)) continue;
-      this.cursor = (this.cursor + i + 1) % n;
-      this.sticky.set(host, entry.url);
-      return entry.url;
+    const tiers: ((entry: ProxyState) => boolean)[] = [
+      (entry) => entry.site && entry.tunnel,
+      (entry) => entry.tunnel && entry.failures === 0,
+      (entry) => entry.tunnel,
+      // Пул ещё не проверяли (например, только что подняли) — пробуем непроверенный адрес,
+      // но не тот, про который уже точно известно, что туннель не встаёт.
+      (entry) => entry.checkedAt === 0,
+    ];
+    for (const fits of tiers) {
+      const n = this.entries.length;
+      for (let i = 0; i < n; i++) {
+        const entry = this.entries[(this.cursor + i) % n];
+        if (!usable(entry) || !fits(entry)) continue;
+        this.cursor = (this.cursor + i + 1) % n;
+        this.sticky.set(host, entry.url);
+        return entry.url;
+      }
     }
     return null;
   }
@@ -104,7 +138,9 @@ export class ProxyPool {
    */
   setUrls(urls: string[]): void {
     const known = new Map(this.entries.map((e) => [e.url, e]));
-    const entries = urls.map((url) => known.get(url) ?? { url, ok: false, failures: 0, checkedAt: 0 });
+    const entries = urls.map(
+      (url) => known.get(url) ?? { url, ok: false, failures: 0, checkedAt: 0, tunnel: false, site: false },
+    );
     this.entries = entries;
     if (this.cursor >= entries.length) this.cursor = 0;
     for (const host of [...this.sticky.keys()]) {
@@ -112,17 +148,28 @@ export class ProxyPool {
     }
   }
 
-  report(url: string, ok: boolean): void {
+  report(url: string, ok: boolean, reason: 'site' | 'network' = 'site'): void {
     const entry = this.entries.find((e) => e.url === url);
     if (!entry) return;
+    entry.checkedAt = Date.now();
     if (ok) {
       entry.ok = true;
+      entry.site = true;
+      entry.tunnel = true;
       entry.failures = 0;
-    } else {
-      entry.ok = false;
-      entry.failures += 1;
+      return;
     }
-    entry.checkedAt = Date.now();
+    entry.failures += 1;
+    if (reason === 'network') {
+      // Сеть не дошла: выход мёртв целиком (нет туннеля) — проверка живости это подтвердит.
+      entry.ok = false;
+      entry.tunnel = false;
+      return;
+    }
+    // Площадка отказала (капча, «проблема с IP», 429): туннель при этом живой.
+    // Выход не выкидываем — он ещё поработает, когда площадка остынет.
+    entry.site = false;
+    entry.ok = false;
   }
 
   /** Описание проверки адреса (для журнала: почему выход признан недоступным). */
@@ -142,7 +189,14 @@ export class ProxyPool {
         const was = entry.ok;
         const ok = await this.check(entry.url);
         this.notes.set(entry.url, ok ? 'туннель до Авито есть' : 'туннель до Авито не встал');
-        this.report(entry.url, ok);
+        entry.tunnel = ok;
+        if (ok) {
+          entry.ok = true;
+        } else {
+          entry.ok = false;
+          entry.site = false;
+        }
+        entry.checkedAt = Date.now();
         if (ok !== was) changed += 1;
       }),
     );
@@ -286,17 +340,34 @@ export async function updateProxyList(urls: string[]): Promise<{ total: number; 
   else pool.setUrls(urls);
   await pool.refresh();
   const result = { total: pool.size, healthy: pool.healthy };
-  const failedLocal = pool.snapshot().filter((e) => !e.ok && /127\.0\.0\.1/.test(e.url));
-  log(
-    `доступно ${result.healthy} из ${result.total}` +
-      (failedLocal.length > 0
-        ? `; не отвечают ${failedLocal.length}: ${failedLocal
-            .slice(0, 3)
-            .map((e) => `${e.url.replace('http://', '')} — ${pool?.note(e.url) || 'нет ответа'}`)
-            .join(', ')}`
-        : ''),
-  );
+  log(poolSummary());
   return result;
+}
+
+/**
+ * Человеческая сводка пула. Считает по-разному мёртвые выходы (туннель не встаёт) и выходы,
+ * которым отказала площадка: «доступно 0 из 6; туннель есть у 6, площадка отказывает всем»
+ * — это разные состояния, и путать их нельзя (на этом и вырос вопрос «где доступ»).
+ */
+export function poolSummary(): string {
+  if (!pool) return 'пул прокси пуст';
+  const entries = pool.snapshot();
+  const dead = entries.filter((e) => !e.tunnel);
+  const refused = entries.filter((e) => e.tunnel && !e.site);
+  const parts = [`доступно ${pool.healthy} из ${pool.size}`];
+  if (dead.length > 0) {
+    parts.push(
+      `не отвечают ${dead.length}: ` +
+        dead
+          .slice(0, 3)
+          .map((e) => `${e.url.replace('http://', '')} — ${pool?.note(e.url) || 'нет ответа'}`)
+          .join(', '),
+    );
+  }
+  if (refused.length > 0) {
+    parts.push(`туннель есть, но площадка отказала ${refused.length} (пробуем их снова при следующем запросе)`);
+  }
+  return parts.join('; ');
 }
 
 /** Адреса, которые сейчас в пуле (для отладки и интерфейса). */
@@ -308,14 +379,25 @@ export function proxyPoolUrls(): string[] {
 export function proxyPoolStatus(): {
   total: number;
   healthy: number;
-  proxies: { url: string; ok: boolean; note: string }[];
+  proxies: { url: string; ok: boolean; note: string; tunnel: boolean; site: boolean }[];
 } {
   if (!pool) return { total: 0, healthy: 0, proxies: [] };
   return {
     total: pool.size,
     healthy: pool.healthy,
-    proxies: pool.snapshot().map((e) => ({ url: mask(e.url), ok: e.ok, note: pool?.note(e.url) ?? '' })),
+    proxies: pool.snapshot().map((e) => ({
+      url: mask(e.url),
+      ok: e.ok,
+      note: pool?.note(e.url) ?? '',
+      tunnel: e.tunnel,
+      site: e.site,
+    })),
   };
+}
+
+/** Сколько выходов отвечают по туннелю, но площадка им отказала — для честной формулировки в интерфейсе. */
+export function proxyTunnelOnly(): number {
+  return pool?.snapshot().filter((e) => e.tunnel && !e.site).length ?? 0;
 }
 
 /** Прокси из пула для хоста (`exclude` — уже испробованные); null, если пула нет. */
@@ -324,8 +406,8 @@ export function pickProxy(host: string, exclude?: ReadonlySet<string>): string |
 }
 
 /** Сообщает пулу результат запроса через прокси. */
-export function reportProxy(url: string, ok: boolean): void {
-  pool?.report(url, ok);
+export function reportProxy(url: string, ok: boolean, reason: 'site' | 'network' = 'site'): void {
+  pool?.report(url, ok, reason);
 }
 
 export function hasHttpProxy(): boolean {
@@ -359,7 +441,7 @@ export async function siteFetch(url: string, init: UndiciRequestInit = {}): Prom
     } catch (err) {
       if (!isProxyFailure(err)) throw err;
       lastError = err;
-      pool.report(proxy, false);
+      pool.report(proxy, false, 'network');
       const reason = failureReason(err);
       log(`${mask(proxy)} недоступен (${reason}), доступно ${pool.healthy} из ${pool.size}`);
     }
@@ -369,7 +451,7 @@ export async function siteFetch(url: string, init: UndiciRequestInit = {}): Prom
   // Ни один прокси не доступен — пробуем напрямую (не чаще одной записи в минуту).
   if (Date.now() - lastDirectLog > 60_000) {
     lastDirectLog = Date.now();
-    log('нет доступных прокси — запрос напрямую');
+    log(`нет пригодных прокси (${poolSummary()}) — запрос напрямую`);
   }
   return httpFetch(url, init);
 }

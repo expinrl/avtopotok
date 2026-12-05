@@ -190,8 +190,13 @@ export function Sources() {
           <strong className={sources.data.proxy.healthy > 0 ? 'text-emerald-700' : 'text-rose-600'}>
             {sources.data.proxy.healthy} из {sources.data.proxy.total}
           </strong>
-          {sources.data.proxy.healthy === 0 && ' — пока ни один не отвечает, запросы идут напрямую'}
-          .
+          {sources.data.proxy.healthy === 0 &&
+            (sources.data.proxy.proxies.some((p) => p.tunnel) ? (
+              <> — туннель встаёт у {sources.data.proxy.proxies.filter((p) => p.tunnel).length}, но площадка
+                им сейчас отказывает (капча или «проблема с IP»); такие выходы пробуются снова при каждом запросе.</>
+            ) : (
+              ' — ни один не отвечает, запросы идут напрямую.'
+            ))}
           {sources.data.proxy.proxies.some((p) => !p.ok && p.note) && (
             <>
               {' '}
