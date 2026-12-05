@@ -166,7 +166,7 @@ export function upsertListings(items: ParsedListing[]): UpsertResult {
       vin = COALESCE(@vin, vin),
       vin_report = COALESCE(@vin_report, vin_report),
       owners = COALESCE(@owners, owners),
-      published_at = COALESCE(published_at, @published_at),
+      published_at = COALESCE(@published_at, published_at),
       last_seen_at = @last_seen_at,
       status = 'active',
       fingerprint = @fingerprint
@@ -271,6 +271,7 @@ export function updateListingDetails(id: string, details: Partial<ParsedListing>
       vin = COALESCE(@vin, vin),
       vin_report = COALESCE(@vin_report, vin_report),
       owners = COALESCE(@owners, owners),
+      published_at = COALESCE(@published_at, published_at),
       detail_fetched_at = @now,
       last_seen_at = @now
     WHERE id = @id
@@ -297,6 +298,7 @@ export function updateListingDetails(id: string, details: Partial<ParsedListing>
     vin: details.vin ?? null,
     vin_report: details.vinReport ? JSON.stringify(details.vinReport) : null,
     owners: details.owners ?? null,
+    published_at: details.publishedAt ?? null,
   });
 }
 
@@ -361,6 +363,11 @@ export function getDuplicates(row: ListingRow): { id: string; source: SourceId; 
     .all(row.fingerprint, row.id) as { id: string; source: SourceId; url: string; price: number; publishedAt: string | null }[];
 }
 
+/**
+ * Сортировки ленты. Дата объявления — та, что на площадке (`published_at`);
+ * наше время появления в базе (`first_seen_at`) — только запасной вариант, когда
+ * площадка даты не отдала: подставлять его как дату объявления нельзя.
+ */
 const SORT_SQL: Record<string, string> = {
   new: 'COALESCE(l.published_at, l.first_seen_at) DESC, l.first_seen_at DESC',
   price_asc: 'l.price ASC',
@@ -388,7 +395,10 @@ function buildWhere(f: ListingFilters): { where: string; params: unknown[] } {
     inClause('l.id', f.ids);
   } else {
     add('l.status = ?', f.status ?? 'active');
-    if (f.since) add('l.first_seen_at > ?', f.since);
+    // «Размещено после» — по дате площадки; объявления без неё сравниваются по нашему времени.
+    if (f.since) add('COALESCE(l.published_at, l.first_seen_at) > ?', f.since);
+    // «Появилось у нас после» — только по нашему времени: это не дата объявления.
+    if (f.seenSince) add('l.first_seen_at > ?', f.seenSince);
     if (f.query) {
       const words = f.query.trim().split(/\s+/).slice(0, 5);
       for (const word of words) {
@@ -581,6 +591,7 @@ export function getSourceCounts(): Record<string, { active: number; total: numbe
   return out;
 }
 
+/** Сколько новых объявлений у нас появилось после `since` (наше время, не дата площадки). */
 export function countNewSince(since: string): number {
   const db = getDb();
   return (

@@ -218,9 +218,17 @@ export function Sources() {
         </div>
       )}
 
-      {catalogs.data && <CatalogPanel items={catalogs.data.items} problems={catalogs.data.problems ?? []} />}
-
-      {sources.data?.vpn?.enabled && <VpnPanel state={sources.data.vpn} />}
+      {/* Справочники и выходы — информационные блоки: информации в них меньше, чем
+          длина строки, поэтому ставим их рядом (на узком экране — друг под другом),
+          а не растягиваем каждый на всю ширину страницы. */}
+      {(catalogs.data || sources.data?.vpn?.enabled) && (
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+          {catalogs.data && (
+            <CatalogPanel items={catalogs.data.items} problems={catalogs.data.problems ?? []} />
+          )}
+          {sources.data?.vpn?.enabled && <VpnPanel state={sources.data.vpn} />}
+        </div>
+      )}
 
       {sources.data && !sources.data.respectRobots && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">

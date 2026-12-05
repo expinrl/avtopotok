@@ -167,6 +167,7 @@ export function filtersToQuery(f: ListingFilters): string {
   set('belowMarket', f.belowMarket);
   set('status', f.status);
   set('since', f.since);
+  set('seenSince', f.seenSince);
   set('ids', f.ids);
   set('sort', f.sort);
   set('page', f.page);

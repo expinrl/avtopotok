@@ -42,6 +42,7 @@ import {
   parseIntStrict,
   parseMileage,
   parsePrice,
+  parseRelativeDate,
   parseSpecText,
   regionFromCity,
   splitBrandModel,
@@ -232,6 +233,20 @@ export function fromOffer(o: any): ParsedListing | null {
 
 type Card = ReturnType<CheerioAPI>;
 
+/**
+ * Дата размещения из карточки списка Авто.ру. Отдельного класса под неё нет —
+ * дата идёт текстом в подписи карточки («сегодня в 11:30», «3 декабря»).
+ */
+export function cardPublishedAt(card: ReturnType<CheerioAPI>): string | null {
+  const text = cleanText(card.text());
+  const match =
+    /(сегодня|вчера|\d{1,2}\s+[а-яё]+(?:\s*\d{4})?)(?:\s*в\s*\d{1,2}:\d{2})?/i.exec(text);
+  if (!match) return null;
+  // Число без месяца («3 дня назад») датой не считаем.
+  if (/^\d+$/.test(match[1])) return null;
+  return parseRelativeDate(match[0].replace(/\s*в\s*/i, ' '));
+}
+
 /** Идентификатор объявления из адреса: /cars/used/sale/volkswagen/golf/1133655660-33749aad/ → 1133655660. */
 function autoRuId(url: string): string | null {
   return /\/(\d{6,})(?:-[0-9a-f]+)?\/?(?:[?#]|$)/i.exec(url)?.[1] ?? null;
@@ -367,7 +382,9 @@ export function fromDomCard($: CheerioAPI, card: Card, prices: Map<string, numbe
     photos: photos.slice(0, 10),
     vin: null,
     owners: null,
-    publishedAt: null,
+    // Дата размещения — только с площадки. В карточке списка она бывает в подписи
+    // («сегодня», «3 декабря»); если её нет, поле остаётся null — наше время не подставляем.
+    publishedAt: cardPublishedAt(card),
   };
 }
 

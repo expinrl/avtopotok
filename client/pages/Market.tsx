@@ -67,7 +67,7 @@ export function Market() {
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
         <StatCard icon={<Car className="h-4 w-4" />} label="Активных объявлений" value={formatNumber(data.activeListings)} />
-        <StatCard icon={<Flame className="h-4 w-4" />} label="Новых сегодня" value={formatNumber(data.newToday)} />
+        <StatCard icon={<Flame className="h-4 w-4" />} label="Размещено сегодня" value={formatNumber(data.newToday)} />
         <StatCard icon={<BarChart3 className="h-4 w-4" />} label="Медианная цена" value={formatPrice(data.medianPrice)} />
         <StatCard icon={<Gauge className="h-4 w-4" />} label="Медианный пробег" value={formatMileage(data.medianMileage)} />
         <StatCard icon={<Users className="h-4 w-4" />} label="Частные продавцы" value={`${data.privateShare.toFixed(0)}%`} />

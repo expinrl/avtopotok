@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Copy, Gauge, Heart, MapPin, User } from 'lucide-react';
 import type { ListingCard as ListingCardType } from '../../shared/types';
-import { formatPrice, relativeTime, specParts } from '../lib/format';
+import { formatPrice, publishedAgo, relativeTime, specParts } from '../lib/format';
+import { photoUrl } from '../lib/photos';
 import { useFavorites } from '../lib/storage';
 import { DeltaBadge, SourceBadge, TrafficDot } from './Badges';
 
@@ -16,7 +17,7 @@ export function ListingCard({ card, view = 'list' }: { card: ListingCardType; vi
   const { has, toggle } = useFavorites();
   const [imgError, setImgError] = useState(false);
   const favorite = has(card.id);
-  const photo = card.photos[0];
+  const photo = photoUrl(card.photos[0]);
   const specs = specParts(card);
   const detailUrl = `/listing/${encodeURIComponent(card.id)}`;
 
@@ -78,7 +79,17 @@ export function ListingCard({ card, view = 'list' }: { card: ListingCardType; vi
           <MapPin className="h-3.5 w-3.5" />
           {card.city ?? card.region ?? '—'}
         </span>
-        <span>{relativeTime(card.publishedAt ?? card.firstSeenAt)}</span>
+        {/* Время объявления — площадочное. Если площадка дату не дала, так и пишем:
+            наше время добавления в базу выдавать за дату объявления нельзя. */}
+        <span
+          title={
+            card.publishedAt
+              ? `Опубликовано на площадке, у нас в базе — ${relativeTime(card.firstSeenAt)}`
+              : `Площадка не указала дату размещения; найдено нами ${relativeTime(card.firstSeenAt)}`
+          }
+        >
+          {publishedAgo(card.publishedAt)}
+        </span>
         <span className="inline-flex items-center gap-1">
           <User className="h-3.5 w-3.5" />
           {card.sellerType === 'dealer' ? card.sellerName ?? 'Автосалон' : card.sellerType === 'private' ? 'Частное лицо' : 'Продавец не указан'}

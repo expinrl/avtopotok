@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { SOURCE_NAMES } from '../../shared/types';
 import { api } from '../api';
+import { photoUrl } from '../lib/photos';
 import { useFavorites } from '../lib/storage';
 import {
   daysLabel,
@@ -21,6 +22,7 @@ import {
   formatNumber,
   formatPrice,
   formatVolume,
+  publishedAgo,
   relativeTime,
 } from '../lib/format';
 import { DeltaBadge, SourceBadge, TrafficPill } from '../components/Badges';
@@ -123,7 +125,7 @@ export function ListingPage() {
               </span>
               <span className="inline-flex items-center gap-1">
                 <Calendar className="h-4 w-4" />
-                Размещено {relativeTime(data.publishedAt ?? data.firstSeenAt)}
+                {publishedAgo(data.publishedAt)}
               </span>
               <span className="inline-flex items-center gap-1">
                 <User className="h-4 w-4" />
@@ -250,7 +252,7 @@ export function ListingPage() {
                       <div key={comp.id} className="flex items-center gap-3 py-2">
                         {comp.photo ? (
                           <img
-                            src={comp.photo}
+                            src={photoUrl(comp.photo) ?? comp.photo}
                             alt=""
                             loading="lazy"
                             referrerPolicy="no-referrer"
@@ -322,7 +324,9 @@ export function ListingPage() {
                   <div key={dup.id} className="flex items-center justify-between gap-3 py-2">
                     <div className="flex items-center gap-2">
                       <SourceBadge source={dup.source} />
-                      <span className="text-sm text-slate-600">{relativeTime(dup.publishedAt)}</span>
+                      <span className="text-sm text-slate-600">
+                        {dup.publishedAt ? `Размещено ${relativeTime(dup.publishedAt)}` : 'Дата размещения не указана'}
+                      </span>
                     </div>
                     <div className="flex items-center gap-3">
                       <strong className="text-sm font-semibold text-slate-900">{formatPrice(dup.price)}</strong>
@@ -406,7 +410,10 @@ export function ListingPage() {
             <p className="text-slate-600">
               Площадка: <strong className="font-medium text-slate-800">{SOURCE_NAMES[data.source]}</strong>
             </p>
-            <p className="mt-1 text-slate-600">Впервые увидено: {formatDateTime(data.firstSeenAt)}</p>
+            <p className="mt-1 text-slate-600">
+              Впервые увидено нами: {formatDateTime(data.firstSeenAt)}
+              <span className="text-slate-400"> (наше время, не дата размещения)</span>
+            </p>
             <p className="mt-1 text-slate-600">Обновлено: {formatDateTime(data.lastSeenAt)}</p>
           </div>
         </div>

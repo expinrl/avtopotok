@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Gauge } from 'lucide-react';
 import { api } from '../api';
 import { daysLabel, formatMileage, formatPrice } from '../lib/format';
+import { photoUrl } from '../lib/photos';
 import { DeltaBadge } from '../components/Badges';
 import { LoadingBlock } from '../components/ui';
 
@@ -195,7 +196,7 @@ export function Valuation() {
                 {valuation.data.comparables.map((comp) => (
                   <div key={comp.id} className="flex items-center gap-3 py-2">
                     {comp.photo ? (
-                      <img src={comp.photo} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-12 w-16 shrink-0 rounded-lg object-cover" />
+                      <img src={photoUrl(comp.photo) ?? comp.photo} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-12 w-16 shrink-0 rounded-lg object-cover" />
                     ) : (
                       <div className="h-12 w-16 shrink-0 rounded-lg bg-slate-100" />
                     )}

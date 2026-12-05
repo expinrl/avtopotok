@@ -504,6 +504,8 @@ function fromDom($: CheerioAPI, now: Date): ParsedListing[] {
 interface AvitoStateExtra {
   photos: string[];
   dealer: boolean;
+  /** Время публикации с площадки: в состоянии страницы оно есть всегда, в DOM — не у всех карточек. */
+  publishedAt: string | null;
 }
 
 const AVITO_STATE_IMAGE_SIZES = ['636x636', '472x472', '416x416', '318x318', '236x236', '208x208'];
@@ -522,9 +524,10 @@ function avitoStateExtras(html: string): Map<string, AvitoStateExtra> {
     const items = state?.loaderData?.data?.catalog?.items;
     if (!Array.isArray(items)) return result;
     for (const item of items) {
-      if (!item || typeof item.id !== 'number' || !Array.isArray(item.images)) continue;
+      if (!item || typeof item.id !== 'number') continue;
+      const rawPhotos = Array.isArray(item.images) ? item.images : [];
       const photos: string[] = [];
-      for (const image of item.images) {
+      for (const image of rawPhotos) {
         if (!image || typeof image !== 'object') continue;
         for (const size of AVITO_STATE_IMAGE_SIZES) {
           const url = (image as Record<string, unknown>)[size];
@@ -536,7 +539,13 @@ function avitoStateExtras(html: string): Map<string, AvitoStateExtra> {
       }
       const logo = item.userLogo;
       const dealer = Boolean(logo && typeof logo.link === 'string' && logo.link.startsWith('/brands/'));
-      if (photos.length > 0 || dealer) result.set(String(item.id), { photos, dealer });
+      // В разных сборках поле называется по-разному; всё это — дата размещения на Авито.
+      const publishedAt = toIsoDate(
+        item.sortTimeStamp ?? item.time ?? item.date ?? item.publishedAt ?? item.createdAt ?? item.sortDate,
+      );
+      if (photos.length > 0 || dealer || publishedAt) {
+        result.set(String(item.id), { photos, dealer, publishedAt });
+      }
     }
   } catch {
     // Некорректный JSON — просто без дополнений.
@@ -597,6 +606,8 @@ export function parseAvitoSearch(html: string, now: Date = new Date()): ParsedLi
     if (!extra) continue;
     if (extra.photos.length > (item.photos?.length ?? 0)) item.photos = extra.photos;
     if (extra.dealer && !item.sellerType) item.sellerType = 'dealer';
+    // Дата размещения — только с площадки: наше время сбора в неё не подставляем.
+    if (!item.publishedAt && extra.publishedAt) item.publishedAt = extra.publishedAt;
   }
 
   return out;
@@ -700,7 +711,12 @@ export function parseAvitoDetail(html: string): Partial<ParsedListing> {
   else if (sellerText) out.sellerType = 'private';
 
   const dateText = cleanText($('[data-marker="item-view/item-date"]').first().text()).replace(/^[^а-яёa-z]+/i, '');
-  if (dateText) out.publishedAt = parseRelativeDate(dateText) ?? undefined;
+  // Дата размещения — с площадки. Если её не оказалось, поле не трогаем:
+  // наше время в дату объявления не подставляем.
+  if (dateText) {
+    const publishedAt = parseRelativeDate(dateText);
+    if (publishedAt) out.publishedAt = publishedAt;
+  }
 
   const photos = new Set<string>(out.photos ?? []);
   $(

@@ -45,7 +45,9 @@ export interface ListingCard {
   sellerType: SellerType | null;
   sellerName: string | null;
   photos: string[];
+  /** Когда объявление размещено на площадке. `null` — площадка дату не отдала. */
   publishedAt: string | null;
+  /** Когда объявление впервые появилось у нас. Это не дата объявления. */
   firstSeenAt: string;
   lastSeenAt: string;
   status: ListingStatus;
@@ -178,7 +180,16 @@ export interface ListingFilters {
   belowMarket?: number;
   traffic?: TrafficLight[];
   status?: ListingStatus;
+  /**
+   * «Размещено на площадке после…» — фильтр по дате объявления (`published_at`).
+   * Для объявлений без даты площадки берётся наше время появления в базе.
+   */
   since?: string;
+  /**
+   * «Появилось у нас после…» — по нашему времени (`first_seen_at`). Это не дата
+   * объявления: нужен кнопке «Показать новые объявления» в ленте и счётчику новых.
+   */
+  seenSince?: string;
   ids?: string[];
   sort?: SortOption;
   page?: number;

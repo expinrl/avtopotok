@@ -100,7 +100,8 @@ export function getMarketOverview(): MarketOverview {
 
   return {
     activeListings: rows.length,
-    newToday: rows.filter((r) => new Date(r.first_seen_at) >= startOfToday).length,
+    // «Новые» — размещённые на площадке сегодня, а не просто впервые увиденные нами сегодня.
+    newToday: rows.filter((r) => new Date(r.published_at ?? r.first_seen_at) >= startOfToday).length,
     medianPrice: Math.round(median(prices)),
     medianMileage: mileages.length ? Math.round(median(mileages)) : null,
     medianYear: years.length ? Math.round(median(years)) : null,

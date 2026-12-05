@@ -89,7 +89,9 @@ export function Feed() {
       window.clearTimeout(debounce);
       debounce = window.setTimeout(async () => {
         try {
-          const res = await api.listings({ ...filtersRef.current, since: sinceRef.current, limit: 1, page: 1 });
+          // Считаем именно новые для нас объявления: дата площадки здесь не годится,
+          // иначе кнопка предлагала бы «новые», которых мы только что и нашли.
+          const res = await api.listings({ ...filtersRef.current, seenSince: sinceRef.current, limit: 1, page: 1 });
           setNewCount(res.total);
         } catch {
           // Игнорируем ошибки фонового запроса.

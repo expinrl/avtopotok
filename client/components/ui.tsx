@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import type { CheckPoint } from '../../shared/types';
+import { photoUrl } from '../lib/photos';
 import { CheckStatusIcon } from './Badges';
 
 export function Spinner({ className = 'h-8 w-8' }: { className?: string }) {
@@ -141,10 +143,15 @@ const GALLERY_PLACEHOLDER =
 export function PhotoGallery({ photos, title }: { photos: string[]; title: string }) {
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState<Record<number, boolean>>({});
+  const [zoomed, setZoomed] = useState(false);
+
+  // Фото показываются через серверный прокси: напрямую с площадок браузер их не получает.
+  const sources = photos.map((photo) => photoUrl(photo) ?? photo);
 
   useEffect(() => {
     setIndex(0);
     setFailed({});
+    setZoomed(false);
   }, [photos]);
 
   useEffect(() => {
@@ -157,6 +164,23 @@ export function PhotoGallery({ photos, title }: { photos: string[]; title: strin
     return () => window.removeEventListener('keydown', onKey);
   }, [photos.length]);
 
+  // Полноэкранный просмотр: Esc закрывает, стрелки листают, прокрутка страницы блокируется.
+  useEffect(() => {
+    if (!zoomed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomed(false);
+      if (e.key === 'ArrowLeft') setIndex((i) => (i - 1 + photos.length) % photos.length);
+      if (e.key === 'ArrowRight') setIndex((i) => (i + 1) % photos.length);
+    };
+    window.addEventListener('keydown', onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [zoomed, photos.length]);
+
   if (photos.length === 0) {
     return (
       <div className="overflow-hidden rounded-2xl bg-slate-100">
@@ -166,18 +190,42 @@ export function PhotoGallery({ photos, title }: { photos: string[]; title: strin
     );
   }
 
-  const current = failed[index] ? GALLERY_PLACEHOLDER : photos[index];
+  const current = failed[index] ? GALLERY_PLACEHOLDER : sources[index];
+  const currentSource = failed[index] ? null : photos[index];
 
   return (
     <div>
       <div className="relative overflow-hidden rounded-2xl bg-slate-100">
-        <img
-          src={current}
-          alt={`${title} — фото ${index + 1}`}
-          referrerPolicy="no-referrer"
-          onError={() => setFailed((prev) => ({ ...prev, [index]: true }))}
-          className="aspect-[4/3] w-full object-cover"
-        />
+        <button
+          type="button"
+          onClick={() => currentSource && setZoomed(true)}
+          className="block w-full cursor-zoom-in"
+          aria-label="Открыть фото на весь экран"
+          disabled={!currentSource}
+        >
+          <img
+            src={current}
+            alt={`${title} — фото ${index + 1}`}
+            referrerPolicy="no-referrer"
+            onError={() => setFailed((prev) => ({ ...prev, [index]: true }))}
+            className="aspect-[4/3] w-full object-cover"
+          />
+        </button>
+        {failed[index] && (
+          <span className="pointer-events-none absolute inset-x-3 bottom-3 mx-auto w-fit rounded-full bg-slate-900/70 px-2.5 py-1 text-xs text-white">
+            Фото не загрузилось — откройте объявление на площадке
+          </span>
+        )}
+        {currentSource && (
+          <a
+            href={currentSource}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="absolute right-3 top-3 rounded-full bg-white/90 px-2.5 py-1 text-xs font-medium text-slate-700 shadow hover:bg-white"
+          >
+            Оригинал
+          </a>
+        )}
         {photos.length > 1 && (
           <>
             <button
@@ -215,7 +263,7 @@ export function PhotoGallery({ photos, title }: { photos: string[]; title: strin
               }`}
             >
               <img
-                src={failed[i] ? GALLERY_PLACEHOLDER : photo}
+                src={failed[i] ? GALLERY_PLACEHOLDER : sources[i]}
                 alt=""
                 loading="lazy"
                 referrerPolicy="no-referrer"
@@ -226,6 +274,69 @@ export function PhotoGallery({ photos, title }: { photos: string[]; title: strin
           ))}
         </div>
       )}
+
+      {zoomed &&
+        currentSource &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex flex-col bg-slate-950/90 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Фотографии: ${title}`}
+            onClick={() => setZoomed(false)}
+          >
+            <div className="mb-2 flex items-center justify-between text-sm text-white/80">
+              <span className="truncate">{title}</span>
+              <button
+                type="button"
+                onClick={() => setZoomed(false)}
+                className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" /> Закрыть
+              </button>
+            </div>
+            <div className="relative flex min-h-0 flex-1 items-center justify-center">
+              <img
+                src={failed[index] ? GALLERY_PLACEHOLDER : sources[index]}
+                alt={`${title} — фото ${index + 1}`}
+                referrerPolicy="no-referrer"
+                onError={() => setFailed((prev) => ({ ...prev, [index]: true }))}
+                onClick={(e) => e.stopPropagation()}
+                className="max-h-full max-w-full cursor-zoom-out rounded-lg object-contain"
+              />
+              {photos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIndex((i) => (i - 1 + photos.length) % photos.length);
+                    }}
+                    className="absolute left-2 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+                    aria-label="Предыдущее фото"
+                  >
+                    <ChevronLeft className="h-6 w-6" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIndex((i) => (i + 1) % photos.length);
+                    }}
+                    className="absolute right-2 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+                    aria-label="Следующее фото"
+                  >
+                    <ChevronRight className="h-6 w-6" />
+                  </button>
+                </>
+              )}
+            </div>
+            <p className="mt-2 text-center text-xs text-white/60">
+              {index + 1} из {photos.length} · стрелки листают, Esc закрывает
+            </p>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

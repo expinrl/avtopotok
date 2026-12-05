@@ -140,6 +140,8 @@ describe('встроенное состояние страницы (data-mfe-sta
                 { '472x472': 'https://img.avito.st/image/1/ghi/472x472' },
               ],
               userLogo: { link: '/brands/avtostradamsk?iid=7987654321' },
+              // Дата размещения на площадке: в DOM её у этой карточки нет.
+              sortTimeStamp: 1795000000,
             },
             { id: 8123456789, images: [], userLogo: null },
             { type: 'banner', code: 'context_4' },
@@ -159,6 +161,8 @@ describe('встроенное состояние страницы (data-mfe-sta
     expect(items).toHaveLength(2);
     expect(items[1]).toMatchObject({ sourceId: '7987654321', sellerType: 'dealer' });
     expect(items[1].photos).toEqual(['https://img.avito.st/image/1/def/636x636', 'https://img.avito.st/image/1/ghi/472x472']);
+    // Время публикации — площадочное (из состояния страницы), а не время нашего сбора.
+    expect(items[1].publishedAt).toBe(new Date(1795000000 * 1000).toISOString());
     // У BMW снимки уже есть в DOM, и пустой список из состояния их не стирает.
     expect(items[0].photos?.[0]).toBe('https://img.avito.st/image/1/abc/1280x960');
     expect(items[0].sellerType).toBeNull();

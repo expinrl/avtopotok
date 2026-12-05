@@ -1,5 +1,6 @@
 import type { CheerioAPI } from 'cheerio';
 import { loadHtml } from './html';
+import { parseRelativeDate } from './normalize';
 
 /**
  * Разбор страницы объявления Авто.ру. Нужны поля, которых нет в списке: описание продавца,
@@ -65,6 +66,13 @@ export function parseAutoRuDetail(html: string): Record<string, unknown> | null 
   if (!out.vin) {
     const vin = /\b([A-HJ-NPR-Z0-9]{17})\b/.exec($('body').text());
     if (vin) out.vin = vin[1];
+  }
+  if (!out.publishedAt) {
+    // Запасной путь: «Размещено 3 декабря» / «3 декабря 2026» в тексте страницы.
+    const text = $('body').text().replace(/\s+/g, ' ');
+    const match = /(?:размещено|опубликовано)[^0-9]{0,12}([0-9]{1,2}\s+[а-яё]+(?:\s+[0-9]{4})?(?:[^а-яё]{0,6}[0-9]{1,2}:[0-9]{2})?)/i.exec(text);
+    const parsed = match ? parseRelativeDate(match[1]) : null;
+    if (parsed) out.publishedAt = parsed;
   }
   if (typeof out.description === 'string') out.description = String(out.description).replace(/\s+/g, ' ').trim();
 

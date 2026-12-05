@@ -52,6 +52,9 @@ export function paramsToFilters(sp: URLSearchParams): ListingFilters {
   const since = sp.get('since');
   if (since) f.since = since;
 
+  const seenSince = sp.get('seenSince');
+  if (seenSince) f.seenSince = seenSince;
+
   const sort = sp.get('sort');
   if (sort) f.sort = sort as SortOption;
 

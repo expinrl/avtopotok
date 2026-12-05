@@ -39,6 +39,8 @@ import * as dromCatalog from '../parsers/drom';
 import * as avitoCatalog from '../parsers/avito';
 import * as autoruCatalog from '../parsers/autoru';
 import { demoPhotoSvg } from '../services/demoPhoto';
+import { isAllowedImageHost, serveImage } from '../services/imageProxy';
+import { fromBase64Url } from '../../shared/imagePath';
 
 export const apiRouter = Router();
 
@@ -97,6 +99,7 @@ export function parseFilters(q: Query): ListingFilters {
     belowMarket: num(q, 'belowMarket'),
     status: status === 'active' || status === 'removed' || status === 'sold' ? status : undefined,
     since: str(q, 'since'),
+    seenSince: str(q, 'seenSince'),
     ids: list(q, 'ids'),
     sort: sort && SORTS.includes(sort) ? sort : 'new',
     page: num(q, 'page'),
@@ -559,6 +562,54 @@ apiRouter.get('/stats', (_req, res) => {
     total += c.total;
   }
   res.json({ active, total, bySource: counts, sseClients: sseClientCount() });
+});
+
+/**
+ * Фотографии объявлений: браузер берёт их у нас, а не напрямую у площадки.
+ * У Авито, Дрома и Авто.ру включена защита от хотлинка — чужая страница
+ * (да ещё с не российского IP) получает отказ, и фото «не открывается».
+ */
+async function sendImage(raw: string | undefined, res: import('express').Response): Promise<void> {
+  if (!raw) {
+    res.status(400).json({ error: 'Не указан адрес картинки' });
+    return;
+  }
+  let url = raw;
+  try {
+    url = new URL(raw, 'https://www.avito.ru').toString();
+  } catch {
+    res.status(400).json({ error: 'Некорректный адрес картинки' });
+    return;
+  }
+  if (!isAllowedImageHost(url)) {
+    res.status(403).json({ error: 'Адрес не относится к площадкам объявлений' });
+    return;
+  }
+
+  try {
+    const image = await serveImage(url);
+    res.setHeader('Content-Type', image.contentType);
+    // Кэш на стороне браузера: галерея не перезапрашивает те же снимки при листании.
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(image.body);
+  } catch {
+    res.status(502).json({ error: 'Картинка недоступна' });
+  }
+}
+
+/** Короткая форма адреса: `/api/i/<base64url>` — без длинного `?url=` с подписью Авито. */
+apiRouter.get('/i/:token', (req, res) => {
+  let url: string | null = null;
+  try {
+    url = fromBase64Url(req.params.token);
+  } catch {
+    url = null;
+  }
+  void sendImage(url ?? undefined, res);
+});
+
+apiRouter.get('/image', (req, res) => {
+  void sendImage(str(req.query as Query, 'url'), res);
 });
 
 apiRouter.get('/demo-photo/:file', (req, res) => {

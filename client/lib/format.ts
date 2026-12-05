@@ -66,6 +66,23 @@ export function relativeTime(iso: string | null | undefined): string {
   return date.toLocaleDateString('ru-RU');
 }
 
+/**
+ * Когда объявление появилось на площадке — то есть дата самого объявления.
+ *
+ * Раньше, если площадка дату не отдала, подставлялась наша дата добавления в базу,
+ * и объявление недельной давности выглядело как «только что». Теперь при отсутствии
+ * даты площадки честно пишем «дата не указана», а наше время добавления показывается
+ * отдельно и с подписью (`seenAgo`).
+ */
+export function publishedAgo(publishedAt: string | null | undefined): string {
+  return publishedAt ? `Размещено ${relativeTime(publishedAt)}` : 'Дата размещения не указана';
+}
+
+/** Наше время добавления — только как справка, не как дата объявления. */
+export function seenAgo(firstSeenAt: string | null | undefined): string {
+  return firstSeenAt ? `у нас ${relativeTime(firstSeenAt)}` : '';
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const date = new Date(iso);
