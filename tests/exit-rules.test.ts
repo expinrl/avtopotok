@@ -124,3 +124,22 @@ describe('очередь подписок на цикл', () => {
     }
   });
 });
+
+describe('проверка одного файла подписки', () => {
+  it('не трогает остальные файлы и не применяет лимит VPN_MAX_CONFIGS', async () => {
+    const { loadConfigs, setSubscriptions, vpnState } = await import('../server/parsers/vpn-manager');
+    // Тексты уже загружены — так бывает после старта сервера.
+    const A = 'https://example.test/a.txt';
+    const B = 'https://example.test/b.txt';
+    setSubscriptions([A, B], {
+      [A]: ['vless://1@h1:443?security=reality&sni=x&pbk=k&type=tcp#a1', 'vless://2@h1:443?security=reality&sni=x&pbk=k&type=tcp#a2'].join('\n'),
+      [B]: ['vless://3@h2:443?security=reality&sni=x&pbk=k&type=tcp#b1', 'vless://4@h3:443?security=reality&sni=x&pbk=k&type=tcp#b2', 'vless://5@h4:443?security=reality&sni=x&pbk=k&type=tcp#b3'].join('\n'),
+    });
+    // Кнопка у файла берёт весь список файла, а не срез по VPN_MAX_CONFIGS.
+    const picked = await loadConfigs(B, { advance: false });
+    expect(picked).toHaveLength(3); // весь файл, а не срез по лимиту
+    // У «a.txt» счётчики не изменились — файл не проверяли.
+    const info = vpnState().subscriptionsInfo.find((entry) => entry.url === A);
+    expect(info?.checked ?? 0).toBe(0);
+  });
+});

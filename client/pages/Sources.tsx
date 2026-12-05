@@ -325,8 +325,9 @@ function CatalogPanel({ items }: { items: CatalogState[] }) {
 }
 
 /**
- * Бесплатные российские выходы: менеджер скачивает VPN-подписки, поднимает Xray и проверяет,
- * открывается ли через выход Авито. Список обновляется сам, кнопка запускает проверку сразу.
+ * Бесплатные российские выходы: список файлов подписок. Все файлы загружаются сразу,
+ * проверка — кнопкой у каждого файла: счётчики «найдено / на проверке / проверено / рабочих»
+ * растут по ходу проверки, а не появляются одним числом в конце.
  */
 function VpnPanel({ state }: { state: VpnState }) {
   const queryClient = useQueryClient();
@@ -339,14 +340,10 @@ function VpnPanel({ state }: { state: VpnState }) {
       void queryClient.invalidateQueries({ queryKey: ['sources'] });
     },
   });
-
-  const working = state.checks.filter((c) => c.ok);
-  const summary =
-    state.ports.length > 0
-      ? `работает ${state.ports.length} из ${state.checks.length} проверенных`
-      : state.running
-        ? 'идёт проверка выходов…'
-        : 'рабочих выходов сейчас нет — проверка повторится автоматически';
+  const oneFile = useMutation({
+    mutationFn: (url: string) => api.refreshVpnFile(url),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
+  });
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white px-4 py-4 text-sm shadow-sm">
@@ -357,72 +354,83 @@ function VpnPanel({ state }: { state: VpnState }) {
         </div>
         <button className="btn-secondary" onClick={() => refresh.mutate()} disabled={refresh.isPending || state.running}>
           <RefreshCw className={refresh.isPending || state.running ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
-          Проверить сейчас
+          Проверить все
         </button>
       </div>
-      <p className="mt-1 text-slate-600">
-        Подписки <code>igareck/vpn-configs-for-russia</code> → Xray → локальные HTTP-прокси: {summary}.
-        {' '}Серверов в подписках: <strong>{state.configsInSubscriptions}</strong>, за цикл берём{' '}
-        <strong>{Math.min(state.maxConfigs, state.configsInSubscriptions)}</strong> (<code>VPN_MAX_CONFIGS</code>);
-        туннель поднялся у <strong>{state.tunnels ?? 0}</strong>, все живые сразу идут в общий пул.
-        Браузером дополнительно проверяем <strong>{Math.min(state.browserChecks ?? 0, state.tunnels ?? 0)}</strong>{' '}
-        (<code>VPN_BROWSER_CHECKS</code>) — это проверка «Авито отдал карточки», а не условие попадания в пул.
-      </p>
-      {state.subscriptionsInfo.length > 0 && (
-        <div className="mt-2 space-y-1">
+
+      {state.subscriptionsInfo.length === 0 ? (
+        <p className="mt-2 text-slate-500">
+          {state.enabled ? 'Загружаю список файлов подписок…' : 'Подписки не заданы (VPN_SUBSCRIPTIONS).'}
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1">
           {state.subscriptionsInfo.map((info) => {
             const name = info.url.split('/').pop() ?? info.url;
-            // Выходы этого файла: показываем только рабочие, и только по запросу — иначе
-            // список превращается в портянку на весь экран.
-            const mine = working.filter((c) => c.file === info.url);
+            const mine = state.checks.filter((c) => c.ok && c.file === info.url);
+            const busy = oneFile.isPending && oneFile.variables === info.url;
+            const checking = info.checking || busy;
             return (
-              <details key={info.url} className="rounded-lg bg-slate-50 px-2 py-1.5 text-xs" open={false}>
-                <summary className="flex cursor-pointer flex-wrap items-baseline gap-x-3">
-                  <span className="font-medium text-slate-700">{name}</span>
-                  {info.ok ? (
-                    <span className="text-slate-500">
-                      найдено: <strong className="text-slate-700">{info.parsed}</strong> · рабочих:{' '}
-                      <strong className={info.working > 0 ? 'text-emerald-700' : 'text-rose-600'}>{info.working}</strong>
-                      {info.checked < info.parsed && (
-                        <span className="text-slate-400"> (в проверке {info.checked})</span>
+              <li key={info.url} className="rounded-lg bg-slate-50 px-2 py-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <details className="min-w-0 flex-1">
+                    <summary className="flex cursor-pointer flex-wrap items-baseline gap-x-3">
+                      <span className="font-medium text-slate-700">{name}</span>
+                      {info.ok ? (
+                        <span className="text-slate-500">
+                          найдено: <strong className="text-slate-700">{info.parsed}</strong>
+                          {checking ? (
+                            <>
+                              {' '}· на проверке: <strong className="text-indigo-700">{info.checked}</strong> · проверено:{' '}
+                              <strong className="text-slate-700">{info.done}</strong> · рабочих:{' '}
+                              <strong className="text-emerald-700">{info.working}</strong>
+                            </>
+                          ) : (
+                            <>
+                              {' '}· рабочих: <strong className={info.working > 0 ? 'text-emerald-700' : 'text-rose-600'}>{info.working}</strong>
+                              {info.checkedAt && (
+                                <span className="text-slate-400"> · проверен {relativeTime(new Date(info.checkedAt).toISOString())}</span>
+                              )}
+                            </>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-rose-600">не скачался: {info.error}</span>
                       )}
-                    </span>
-                  ) : (
-                    <span className="text-rose-600">не скачался: {info.error}</span>
-                  )}
-                </summary>
-                {info.ok && (
-                  <ul className="mt-1.5 space-y-0.5 border-t border-slate-200 pt-1.5 text-slate-600">
-                    {mine.length === 0 ? (
-                      <li className="text-slate-400">из этого файла рабочих выходов нет</li>
-                    ) : (
-                      mine.map((c) => (
-                        <li key={c.port} className="flex flex-wrap gap-x-2">
-                          <span className="font-mono text-[11px] text-slate-700">127.0.0.1:{c.port}</span>
-                          <span className="text-slate-500">{prettyExitName(c.name)}</span>
-                          <span className={c.note.startsWith('туннель есть, браузером') ? 'text-amber-600' : 'text-emerald-700'}>
-                            {c.note}
-                          </span>
-                        </li>
-                      ))
+                    </summary>
+                    {info.ok && (
+                      <ul className="mt-1.5 space-y-0.5 border-t border-slate-200 pt-1.5 text-slate-600">
+                        {mine.length === 0 ? (
+                          <li className="text-slate-400">из этого файла рабочих выходов пока нет</li>
+                        ) : (
+                          mine.map((c) => (
+                            <li key={c.port} className="flex flex-wrap gap-x-2">
+                              <span className="font-mono text-[11px] text-slate-700">127.0.0.1:{c.port}</span>
+                              <span className="text-slate-500">{prettyExitName(c.name)}</span>
+                              <span className={c.note.startsWith('туннель есть, браузером') ? 'text-amber-600' : 'text-emerald-700'}>
+                                {c.note}
+                              </span>
+                            </li>
+                          ))
+                        )}
+                      </ul>
                     )}
-                  </ul>
-                )}
-              </details>
+                  </details>
+                  <button
+                    type="button"
+                    className="btn-ghost shrink-0"
+                    title={`Проверить этот файл: ${name}`}
+                    disabled={checking || state.running}
+                    onClick={() => oneFile.mutate(info.url)}
+                  >
+                    <RefreshCw className={checking ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+                  </button>
+                </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
-      {!state.running && state.subscriptionsInfo.length > 0 && state.subscriptionsInfo.some((i) => i.ok) &&
-        state.subscriptionsInfo.reduce((sum, i) => sum + i.checked, 0) <
-          state.subscriptionsInfo.reduce((sum, i) => sum + i.parsed, 0) && (
-          <p className="mt-1 text-xs text-amber-700">
-            В цикл попало {state.subscriptionsInfo.reduce((sum, i) => sum + i.checked, 0)} из{' '}
-            {state.subscriptionsInfo.reduce((sum, i) => sum + i.parsed, 0)} конфигов: лимит{' '}
-            <code>VPN_MAX_CONFIGS</code>. Остальные проверятся в следующих циклах — файлы чередуются,
-            так что со временем проверяются все; поднимите лимит, если нужно за один раз.
-          </p>
-        )}
+
       {state.lastError && <p className="mt-1 text-rose-600">Ошибка: {state.lastError}</p>}
       <p className="mt-1 text-xs text-slate-500">
         Последняя проверка: {state.lastRunAt ? formatDateTime(new Date(state.lastRunAt).toISOString()) : 'ещё не было'}
@@ -433,10 +441,6 @@ function VpnPanel({ state }: { state: VpnState }) {
   );
 }
 
-/**
- * Имя выхода из подписки: `ya.ru 10.0.0.1:443` (SNI + адрес). В списке важнее адрес,
- * SNI оставляем в скобках — по нему видно, каким доменом маскируется соединение.
- */
 function prettyExitName(name: string): string {
   const match = /^(\S+)\s+(\S+)$/.exec(name.trim());
   return match ? `${match[2]} (sni ${match[1]})` : name;

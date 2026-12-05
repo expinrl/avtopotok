@@ -47,6 +47,14 @@ export interface VpnState {
   browserChecks: number;
   /** Сколько выходов прошли быстрый тест туннеля в последнем цикле. */
   tunnels: number;
+  /** Версия загруженных подписок: растёт, когда файлы перечитаны. */
+  generation: number;
+  /** Подписки скачаны и разобраны, но конфиги ещё не проверены (идёт цикл). */
+  loaded: boolean;
+  /** Файл, который проверяется по кнопке у файла; null — обычный цикл (все файлы). */
+  checkingFile: string | null;
+  /** Тексты подписок: разбор локальный, повторное скачивание не нужно. */
+  texts: Record<string, string>;
   /**
    * По каждой подписке: строк, кандидатов, разобрано, что отброшено — и главное,
    * сколько из этого файла реально проверено и сколько выходов работает.
@@ -64,6 +72,14 @@ export interface VpnState {
     checked: number;
     /** Сколько из них признаны рабочими в последнем цикле. */
     working: number;
+    /** Сколько уже проверено в текущем цикле — счётчик растёт по ходу проверки. */
+    done: number;
+    /** Сколько из проверенных оказались живыми (туннель встал). */
+    tunneled: number;
+    /** Проверяется ли файл прямо сейчас. */
+    checking: boolean;
+    /** Когда файл проверяли в последний раз. */
+    checkedAt: number | null;
     skipped: Record<string, number>;
     samples: string[];
   }[];
@@ -91,6 +107,10 @@ const state: VpnState = {
   maxConfigs: config.vpnMaxConfigs,
   browserChecks: config.vpnBrowserChecks,
   tunnels: 0,
+  generation: 0,
+  loaded: false,
+  checkingFile: null,
+  texts: {},
   subscriptionsInfo: [],
 };
 
@@ -212,21 +232,31 @@ async function fetchSubscription(url: string): Promise<string> {
  * Диагностика по каждой подписке сохраняется в состоянии: в интерфейсе видно, сколько строк
  * было в файле, сколько разобралось и что отброшено — это отвечает на вопрос «почему так мало».
  */
-export async function loadConfigs(): Promise<VpnConfig[]> {
-  const urls = state.subscriptions;
+export async function loadConfigs(
+  onlyFile?: string,
+  options: { /** Двигать очередь цикла: только когда действительно проверяем. */ advance?: boolean } = {},
+): Promise<VpnConfig[]> {
+  const advance = options.advance !== false;
+  const urls = onlyFile ? state.subscriptions.filter((url) => url === onlyFile) : state.subscriptions;
   if (urls.length === 0) return [];
   const seen = new Set<string>();
   const configs: VpnConfig[] = [];
   /** Конфиги по файлам: сначала собираем их врозь, потом чередуем в общую очередь. */
   const perFile: { url: string; items: VpnConfig[] }[] = [];
-  const info: VpnState['subscriptionsInfo'] = [];
+  /** Диагностика: при проверке одного файла сохраняем сведения об остальных как были. */
+  const info: VpnState['subscriptionsInfo'] = onlyFile
+    ? state.subscriptionsInfo.filter((entry) => entry.url !== onlyFile)
+    : [];
+  const textsOf = new Map<string, string>(onlyFile ? Object.entries(state.texts) : []);
   for (const url of urls) {
-    let text = '';
+    let text = state.texts[url] ?? '';
     try {
-      text = await fetchSubscription(url);
+      // Уже скачанный файл заново не тянем: проверка не должна зависеть от сети к GitHub.
+      if (!text) text = await fetchSubscription(url);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log(`подписка не загрузилась: ${url} — ${message}`);
+      if (onlyFile) throw new Error(`Файл не скачался: ${message}`);
       state.lastError = `Подписка не загрузилась: ${message}`;
       info.push({
         url,
@@ -238,11 +268,16 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
         parsed: 0,
         checked: 0,
         working: 0,
+        done: 0,
+        tunneled: 0,
+        checking: false,
+        checkedAt: null,
         skipped: {},
         samples: [],
       });
       continue;
     }
+    textsOf.set(url, text);
     const stats: SubscriptionStats = parseSubscriptionStats(text);
     const mine: VpnConfig[] = [];
     for (const item of stats.configs) {
@@ -269,6 +304,10 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
       parsed: stats.parsed,
       checked: 0,
       working: 0,
+      done: 0,
+      tunneled: 0,
+      checking: false,
+      checkedAt: null,
       skipped: stats.skipped,
       samples: stats.samples,
     });
@@ -276,14 +315,16 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
   // Общая очередь: файлы чередуются, поэтому лимит делится между подписками, а не уходит
   // целиком в первый файл (именно так из трёх файлов проверялся только один).
   // В state.configsInSubscriptions попадает общее число конфигов, в configs — очередь без срезки.
-  if (perFile.length > 0) rotationStart = (rotationStart + 1) % perFile.length;
-  configs.push(...pickForCycle(perFile, Number.MAX_SAFE_INTEGER));
-  // Кольцо строится без сдвига — курсор двигаем после отбора, чтобы очередь шла вперёд.
-  advanceQueue(Math.min(config.vpnMaxConfigs, configs.length));
-
   // Что именно попало в цикл — по файлам. Ротация: файл, чьи конфиги в прошлый раз не
   // проверялись, идёт первым, чтобы со временем проверились все, а не одни и те же.
-  const picked = pickForCycle(perFile, config.vpnMaxConfigs);
+  const all = interleave(perFile.map((entry) => entry.items));
+  const picked = onlyFile ? perFile.flatMap((entry) => entry.items) : pickForCycle(perFile, config.vpnMaxConfigs);
+  configs.push(...picked);
+  if (!onlyFile && advance) {
+    // Кольцо строится без сдвига — курсор и начало ротации двигаем после отбора.
+    advanceQueue(Math.min(config.vpnMaxConfigs, all.length));
+    if (perFile.length > 0) rotationStart = (rotationStart + 1) % perFile.length;
+  }
   const byUrl = new Map(info.map((entry) => [entry.url, entry]));
   const pickedNames = new Set(picked.map((item) => item.name));
   for (const entry of perFile) {
@@ -300,13 +341,24 @@ export async function loadConfigs(): Promise<VpnConfig[]> {
   }
 
   state.fetchedAt = Date.now();
-  state.configsInSubscriptions = configs.length;
-  state.subscriptionsInfo = info;
+  state.generation += 1;
+  state.loaded = true;
+  state.texts = Object.fromEntries(
+    state.subscriptions
+      .map((url) => [url, textsOf.get(url) ?? ''] as const)
+      .filter(([, text]) => text.length > 0),
+  );
+  state.configsInSubscriptions = all.length;
+  state.subscriptionsInfo = onlyFile
+    ? state.subscriptions
+        .map((url) => info.find((entry) => entry.url === url) ?? state.subscriptionsInfo.find((entry) => entry.url === url))
+        .filter((entry): entry is VpnState['subscriptionsInfo'][number] => Boolean(entry))
+    : info;
   state.configs = picked.length;
-  if (configs.length > config.vpnMaxConfigs) {
+  if (all.length > config.vpnMaxConfigs) {
     log(
-      `в подписках ${configs.length} конфигов из ${perFile.length} файлов, за цикл проверяем ` +
-        `${Math.min(config.vpnMaxConfigs, configs.length)} ` +
+      `в подписках ${all.length} конфигов из ${perFile.length} файлов, за цикл проверяем ` +
+        `${Math.min(config.vpnMaxConfigs, all.length)} ` +
         `(меняется в .env: VPN_MAX_CONFIGS); остальные — в следующих циклах, файлы чередуются`,
     );
   }
@@ -458,6 +510,19 @@ async function browserCheck(port: number): Promise<{ cards: number; status: numb
   return { cards: cards > 0 ? cards : 0, status: res.status, note };
 }
 
+/**
+ * Прогресс файла по ходу проверки: «проверено N» растёт с каждым обработанным выходом,
+ * «рабочих» — только у тех, что прошли. Нужен, чтобы в интерфейсе счётчик шёл, а не появлялся
+ * одним числом в конце.
+ */
+function recordProgress(name: string, ok: boolean): void {
+  const url = fileOf.get(name);
+  const info = state.subscriptionsInfo.find((entry) => entry.url === url);
+  if (!info) return;
+  info.done += 1;
+  if (ok) info.working += 1;
+}
+
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = [];
   let index = 0;
@@ -476,7 +541,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
  * Один цикл: скачать подписки → поднять Xray → проверить браузером → вернуть порты рабочих выходов.
  * Рабочие порты попадают в пул прокси как `http://127.0.0.1:<порт>`.
  */
-export async function refreshVpnExits(): Promise<number[]> {
+export async function refreshVpnExits(onlyFile?: string): Promise<number[]> {
   if (!state.enabled) return [];
   const binary = xrayPath();
   state.xray = binary;
@@ -489,7 +554,9 @@ export async function refreshVpnExits(): Promise<number[]> {
   state.lastRunAt = Date.now();
   const started = Date.now();
   try {
-    const configs = await loadConfigs();
+    // Тексты подписок уже загружены (при старте и после каждого цикла) — разбор локальный,
+    // перекачивание только если чего-то не хватает. Проверка файла не тянет остальные.
+    const configs = await loadConfigs(onlyFile);
     if (configs.length === 0) {
       state.lastError = 'В подписках не нашлось поддерживаемых конфигов';
       return [];
@@ -521,6 +588,8 @@ export async function refreshVpnExits(): Promise<number[]> {
       const result = await probe(localProxy(item.port));
       if (!result.ok) {
         log(`выход ${item.name} (:${item.port}) не поднялся — ${result.note} (${result.ms} мс)`);
+        // Проверен, но мёртв: прогресс файла тоже двигается, иначе «проверено» не дойдёт до конца.
+        recordProgress(item.name, false);
         return null;
       }
       return item;
@@ -542,11 +611,36 @@ export async function refreshVpnExits(): Promise<number[]> {
     // 0 — браузером не проверяем вовсе (только туннель): полезно, если Авито не собираем.
     const browserLimit = Math.max(0, config.vpnBrowserChecks);
     // browserLimit 0 — не проверяем браузером никого: все живые идут в пул без проверки.
-    const toVerify = browserLimit === 0 ? [] : alive.slice(0, browserLimit);
-    const unverified = alive.slice(browserLimit);
+    // Если проверяется один файл (кнопка у файла), проверяем весь его список: иначе непонятно,
+    // «проверено 4 из 12» или «лимит», и счётчик рабочих не доходит до конца файла.
+    // Кнопка у файла — быстрая проверка: туннель по всем выходам файла, без браузера.
+    // Браузерные проверки остаются в общем цикле (он и так идёт по расписанию).
+    const perFileMode = state.checkingFile !== null;
+    const toVerify = perFileMode
+      ? []
+      : browserLimit === 0
+        ? []
+        : alive.slice(0, browserLimit);
+    const unverified = perFileMode ? alive : alive.slice(browserLimit);
     if (unverified.length > 0) {
       log(`браузером проверяем ${toVerify.length} выходов, ещё ${unverified.length} живых идут в пул без проверки`);
     }
+    // Сколько выходов из каждого файла в этом цикле — чтобы «на проверке» было видно сразу.
+    // Планируем по всем отобранным конфигам, а не по живым: «на проверке» — это сколько
+    // выходов файла в этом цикле, ещё до того, как туннель подтвердился.
+    const plannedByFile = new Map<string, number>();
+    for (const item of configs) {
+      const url = fileOf.get(item.name);
+      if (url) plannedByFile.set(url, (plannedByFile.get(url) ?? 0) + 1);
+    }
+    for (const info of state.subscriptionsInfo) {
+      info.checking = info.ok && (plannedByFile.get(info.url) ?? 0) > 0;
+      info.checked = plannedByFile.get(info.url) ?? 0;
+      info.done = 0;
+      info.tunneled = 0;
+      info.working = 0;
+    }
+
     const checks = await mapLimit(toVerify, Math.max(1, config.vpnCheckConcurrency), async (item) => {
       const began = Date.now();
       let result: VpnCheck;
@@ -574,6 +668,8 @@ export async function refreshVpnExits(): Promise<number[]> {
           file: fileOf.get(item.name) ?? null,
         };
       }
+      // Инкремент по ходу: «на проверке 12 · проверено 5 · рабочих 4» растёт, пока идёт цикл.
+      recordProgress(item.name, result.ok);
       return result;
     });
 
@@ -599,6 +695,20 @@ export async function refreshVpnExits(): Promise<number[]> {
     state.ports = checks.filter((c) => c.ok).map((c) => c.port);
     state.lastError = null;
     tallyByFile();
+    for (const info of state.subscriptionsInfo) {
+      if (info.checking) {
+        info.checking = false;
+        info.checkedAt = Date.now();
+      }
+    }
+    // tunneled — сколько выходов файла вообще поднялись (туннель), даже если браузер их не смотрел.
+    for (const info of state.subscriptionsInfo) {
+      const inPool = state.checks.filter((c) => c.file === info.url && c.ok).length;
+      info.tunneled = inPool;
+      // Точный итог цикла по файлу: сколько его выходов попало в пул, и что проверка дошла до конца.
+      info.working = inPool;
+      info.done = info.checked;
+    }
 
     // Итог в журнал источника: что именно проверяли и чем закончилось по каждому выходу.
     // «Рабочий» = браузер открыл Авито (карточки). «Туннель есть» — до площадки дошли, но карточек нет.
@@ -610,7 +720,7 @@ export async function refreshVpnExits(): Promise<number[]> {
       const name = info.url.split('/').pop() ?? info.url;
       logSource(
         `  ${name}: найдено ${info.parsed}, в проверке ${info.checked}, рабочих ${info.working}` +
-          (info.checked === 0 && config.vpnMaxConfigs < state.configsInSubscriptions
+          (!perFileMode && info.checked === 0 && config.vpnMaxConfigs < state.configsInSubscriptions
             ? ' — файл не попал в цикл: лимит VPN_MAX_CONFIGS'
             : ''),
       );
@@ -633,17 +743,20 @@ export async function refreshVpnExits(): Promise<number[]> {
     }
 
     // Гасим те, что не прошли проверку, — чтобы не держать десятки процессов.
-    for (const item of configs) {
-      if (!state.ports.includes(item.port)) stopXray(item.port);
+    // Раньше здесь останавливался и Xray, поднятый для другого файла: проверка одного файла
+    // убивала рабочие выходы остальных.
+    if (!perFileMode) {
+      for (const item of configs) {
+        if (!state.ports.includes(item.port)) stopXray(item.port);
+      }
     }
 
     state.lastRunMs = Date.now() - started;
     log(
-      `рабочих выходов: ${state.ports.length} из ${checks.length} — ` +
-        checks
-          .filter((c) => c.ok)
-          .map((c) => `${c.name} (:${c.port})`)
-          .join(', '),
+      `рабочих выходов: ${state.ports.length} из ${checks.length}` +
+        (state.ports.length > 0
+          ? ` — ${checks.filter((c) => c.ok).map((c) => `${c.name} (:${c.port})`).join(', ')}`
+          : ''),
     );
     return state.ports;
   } catch (err) {
@@ -652,6 +765,50 @@ export async function refreshVpnExits(): Promise<number[]> {
     return [];
   } finally {
     state.running = false;
+  }
+}
+
+/**
+ * Загрузка подписок без проверки: список файлов должен появиться сразу, а не после того,
+ * как проверятся выходы. Проверка запускается отдельно — кнопкой у файла или общим циклом.
+ */
+export async function loadSubscriptionsOnly(): Promise<void> {
+  if (!state.enabled) return;
+  try {
+    // Загрузка не двигает очередь: сдвиг — только когда действительно проверяем.
+    await loadConfigs(undefined, { advance: false });
+    logSource(
+      `загружено ${state.subscriptionsInfo.filter((i) => i.ok).length} из ${state.subscriptionsInfo.length} файлов, ` +
+        `конфигов ${state.configsInSubscriptions}; проверка — кнопкой у файла или автоматически`,
+    );
+  } catch (err) {
+    state.lastError = (err as Error).message;
+    log(`ошибка загрузки подписок: ${state.lastError}`);
+  }
+}
+
+/**
+ * Проверка одного файла по кнопке у файла: берём только его конфиги, без лимита VPN_MAX_CONFIGS
+ * (пользователь просит именно этот файл), и обновляем счётчики этого файла по ходу проверки.
+ */
+export async function checkSubscriptionFile(url: string): Promise<number[]> {
+  if (!state.enabled) return [];
+  if (!state.subscriptions.includes(url)) return [];
+  if (state.running) {
+    logSource(`проверка уже идёт — дождитесь её окончания`);
+    return state.ports;
+  }
+  state.checkingFile = url;
+  try {
+    // Файл мог ещё не скачаться — тогда скачиваем именно его.
+    if (!state.texts[url]) {
+      const text = await fetchSubscription(url);
+      state.texts[url] = text;
+      logSource(`файл ${url.split('/').pop() ?? url} скачан перед проверкой`);
+    }
+    return await refreshVpnExits(url);
+  } finally {
+    state.checkingFile = null;
   }
 }
 
@@ -720,6 +877,16 @@ export function stopVpnManager(): void {
 /** Порты рабочих выходов (локальные HTTP-прокси Xray). */
 export function vpnPorts(): number[] {
   return [...state.ports];
+}
+
+/**
+ * Подменяет набор подписок и уже скачанные тексты без перезапуска сервера.
+ * Нужно тестам (сеть к GitHub недоступна) и ручной настройке: тексты разбираются локально.
+ */
+export function setSubscriptions(urls: string[], texts: Record<string, string> = {}): void {
+  state.subscriptions = [...urls];
+  state.texts = { ...texts };
+  state.enabled = urls.length > 0;
 }
 
 export function vpnState(): VpnState {

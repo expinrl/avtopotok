@@ -4,7 +4,7 @@ import { getDb } from './db';
 import { startScheduler, stopScheduler, upgradeSourceConfigs } from './parsers/registry';
 import { initProxyPool, stopProxyPool, updateProxyList } from './parsers/net';
 import { closeBrowser } from './parsers/browser';
-import { onVpnRefreshed, startVpnManager, stopVpnManager } from './parsers/vpn-manager';
+import { onVpnRefreshed, startVpnManager, stopVpnManager, loadSubscriptionsOnly } from './parsers/vpn-manager';
 
 getDb();
 // Старые значения по умолчанию (например, «20 деталей за запуск») догоняем до новых:
@@ -25,6 +25,9 @@ function applyVpnExits(ports: number[]): void {
 }
 onVpnRefreshed(applyVpnExits);
 await startVpnManager(applyVpnExits);
+// Список файлов подписок — сразу, до проверки: в интерфейсе он должен быть виден,
+// даже пока ни один выход не проверен.
+void loadSubscriptionsOnly();
 
 const app = createApp();
 const server = app.listen(config.port, config.host, () => {

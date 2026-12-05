@@ -32,7 +32,7 @@ import {
 import { formatLogEntry } from '../parsers/logs';
 import { config } from '../config';
 import { proxyPoolStatus } from '../parsers/net';
-import { refreshVpnNow, vpnState } from '../parsers/vpn-manager';
+import { checkSubscriptionFile, refreshVpnNow, vpnState } from '../parsers/vpn-manager';
 import { catalogFetchedAt, loadMakeCatalog, loadRegionCatalog } from '../parsers/catalog';
 import * as dromCatalog from '../parsers/drom';
 import * as avitoCatalog from '../parsers/avito';
@@ -372,6 +372,30 @@ apiRouter.post('/vpn/refresh', async (_req, res) => {
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
+});
+
+/**
+ * Проверка одного файла подписки: кнопка «обновить» у файла. Остальные файлы не трогаются,
+ * лимит VPN_MAX_CONFIGS не применяется — проверяется весь список этого файла.
+ * `wait=false` (по умолчанию) — отвечает сразу и идёт в фоне; прогресс виден в GET /vpn.
+ */
+apiRouter.post('/vpn/files/refresh', async (req, res) => {
+  const url = typeof req.body?.url === 'string' ? req.body.url : '';
+  if (!url) {
+    res.status(400).json({ error: 'Не указан файл подписки' });
+    return;
+  }
+  if (req.query.wait === 'true') {
+    try {
+      await checkSubscriptionFile(url);
+      res.json(vpnState());
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+    return;
+  }
+  checkSubscriptionFile(url).catch((err) => console.error(err));
+  res.status(202).json({ started: true });
 });
 
 apiRouter.post('/sources/:id/run', async (req, res) => {

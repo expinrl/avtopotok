@@ -24,11 +24,15 @@ import { invalidateMarketCache } from '../services/market';
 import { emit } from '../services/events';
 import { clearSourceLogs, pushLog } from './logs';
 
+/**
+ * Демо-источник попадает в список только по требованию (DEMO_SOURCE=true). По умолчанию он
+ * не нужен: карточка «Демо-данные» занимала место и путала с настоящими площадками.
+ */
 const ADAPTERS = new Map<SourceId, SourceAdapter>([
   ['drom', dromAdapter],
   ['avito', avitoAdapter],
   ['autoru', autoruAdapter],
-  ['demo', demoAdapter],
+  ...(config.demoSource ? ([['demo', demoAdapter]] as const) : []),
 ]);
 
 const running = new Map<string, AbortController>();

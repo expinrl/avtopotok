@@ -68,6 +68,8 @@ export interface VpnState {
   tunnels?: number;
   browserChecks?: number;
   maxConfigs: number;
+  /** Подписки загружены и разобраны (список файлов уже есть). */
+  loaded?: boolean;
   subscriptionsInfo: {
     url: string;
     ok: boolean;
@@ -80,6 +82,14 @@ export interface VpnState {
     checked: number;
     /** Сколько из них рабочих в последнем цикле. */
     working: number;
+    /** Сколько уже проверено в текущем цикле (счётчик растёт по ходу проверки). */
+    done?: number;
+    /** Сколько поднялись по туннелю. */
+    tunneled?: number;
+    /** Файл проверяется прямо сейчас. */
+    checking?: boolean;
+    /** Когда проверяли в последний раз. */
+    checkedAt?: number | null;
     skipped: Record<string, number>;
     samples: string[];
   }[];
@@ -249,6 +259,11 @@ export const api = {
 
   refreshVpn(): Promise<VpnState> {
     return send('/api/vpn/refresh', 'POST');
+  },
+
+  /** Проверка одного файла подписки: кнопка «обновить» у файла. */
+  refreshVpnFile(url: string): Promise<{ started: boolean }> {
+    return send('/api/vpn/files/refresh', 'POST', { url });
   },
 
   runSource(id: string): Promise<{ started: boolean }> {
