@@ -400,7 +400,9 @@ export async function runSource(
   }
   const nextCfg: SourceConfig = { ...baseCfg };
   const saveState = (patch: Parameters<typeof saveSourceState>[2]) => {
-    for (const key of ['brandCursor', 'modelCursor'] as const) {
+    // Курсоры обхода (какая марка/модель/город следующие) обязаны переживать перезапуск:
+    // без них обход каждый раз начинался бы с первого города — и остальные не собирались бы.
+    for (const key of ['brandCursor', 'modelCursor', 'regionCursor'] as const) {
       if (typeof cfg[key] === 'number') nextCfg[key] = cfg[key];
     }
     if (host) nextCfg.pacing = getRateLimitState(host);

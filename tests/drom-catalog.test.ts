@@ -81,6 +81,22 @@ describe('справочник марок Дрома', () => {
     for (const url of groups.flat()) expect(url).not.toMatch(/\/audi\//);
   });
 
+  it('город обхода меняется от запуска к запуску и курсор сохраняется', () => {
+    catalog.saveCatalog('drom', 'region', [
+      { slug: 'kazan', name: 'Казань' },
+      { slug: 'moscow', name: 'Москва' },
+    ]);
+    catalog.saveCatalog('drom', 'make', [{ slug: 'kia', name: 'Kia', modelsCount: 30 }]);
+    const cfg = { ...base, brands: ['kia'], region: 'all', modelsPerRun: 0, pages: 1 };
+    // Каждый запуск берёт следующий город: иначе второй город не собирался бы никогда.
+    const first = drom.buildSearchUrlGroups(cfg, true)[0][0];
+    const second = drom.buildSearchUrlGroups(cfg, true)[0][0];
+    expect(first).toMatch(/^https:\/\/auto\.drom\.ru\/(kazan|moscow)\/kia\/$/);
+    expect(second).not.toBe(first);
+    // Курсор лежит в конфигурации: именно его runSource сохраняет между запусками.
+    expect(typeof cfg.regionCursor).toBe('number');
+  });
+
   it('адрес, отдавший 404, больше не запрашивается', () => {
     drom.resetDromCaches();
     catalog.saveCatalog('drom', 'region', []);
