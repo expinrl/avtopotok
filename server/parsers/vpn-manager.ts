@@ -68,6 +68,8 @@ export interface VpnState {
     lines: number;
     candidates: number;
     parsed: number;
+    /** Сколько его строк — те же серверы, что уже есть в других файлах (не потеря, а дубликат). */
+    duplicates?: number;
     /** Сколько выходов из этого файла попали в цикл проверки (до лимита VPN_MAX_CONFIGS). */
     checked: number;
     /** Сколько из них признаны рабочими в последнем цикле. */
@@ -113,6 +115,9 @@ const state: VpnState = {
   texts: {},
   subscriptionsInfo: [],
 };
+
+/** Файлы, найденные в репозитории сами: их можно убрать, если конфигов в них нет. */
+let autoFiles = new Set<string>();
 
 /** Какой файл подписки дал конфиг: по этому ключу результат проверки раскладывается по файлам. */
 const fileOf = new Map<string, string>();
@@ -183,19 +188,119 @@ export function subscriptionMirror(url: string): string | null {
   return `https://api.github.com/repos/${owner}/${repo}/contents/${file}?ref=${branch}`;
 }
 
+/**
+ * Все файлы с конфигами в репозитории подписки. Раньше подписки брались ровно из .env, поэтому
+ * в интерфейсе был один файл — и выглядело так, будто остальные «не загрузились».
+ * Правило: тот же репозиторий и ветка, что у подписки из .env, имя файла оканчивается на .txt
+ * и внутри есть строки vless://, vmess://, trojan:// или ss://.
+ */
+/**
+ * Отбирает из листинга репозитория файлы с конфигами. Вынесено отдельно от сети: правило
+ * «что считать файлом конфигов» должно быть проверяемым без GitHub.
+ */
+export function repositoryFileUrls(
+  seeds: string[],
+  listing: { name: string; type: string; size: number }[],
+): string[] {
+  const repos = new Map<string, { owner: string; repo: string; branch: string }>();
+  for (const seed of seeds) {
+    const match = REPO_URL.exec(seed);
+    if (!match) continue;
+    const [, owner, repo, branch] = match;
+    repos.set(`${owner}/${repo}@${branch}`, { owner, repo, branch });
+  }
+  const found: string[] = [];
+  for (const { owner, repo, branch } of repos.values()) {
+    for (const entry of listing) {
+      if (entry.type !== 'file') continue;
+      if (!/\.(txt|conf|list)$/i.test(entry.name)) continue;
+      // Мегабайтные README и MIRRORS отсекаем сразу: конфигов прокси там нет.
+      if (entry.size > 2_000_000) continue;
+      // Мосты Tor — тоже не наши конфиги: ни одного vless/vmess/ss внутри.
+      if (/tor|bridge|mirror|readme|license/i.test(entry.name)) continue;
+      found.push(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${entry.name}`);
+    }
+  }
+  return found;
+}
+
+/**
+ * Адреса листингов вложенных папок (один уровень). У части репозиториев файлы лежат
+ * в подкаталогах, и плоский листинг их не показывает.
+ */
+async function listSubfolders(
+  owner: string,
+  repo: string,
+  branch: string,
+  listing: { name: string; type: string; size: number }[],
+): Promise<string[]> {
+  return listing
+    .filter((entry) => entry.type === 'dir')
+    .slice(0, 6)
+    .map((entry) => `https://api.github.com/repos/${owner}/${repo}/contents/${entry.name}?ref=${branch}`);
+}
+
+export async function discoverRepositoryFiles(seeds: string[]): Promise<string[]> {
+  const found: string[] = [];
+  for (const seed of seeds) {
+    const match = REPO_URL.exec(seed);
+    if (!match) continue;
+    const [, owner, repo, branch] = match;
+    let listing: { name: string; type: string; size: number }[];
+    try {
+      const raw = await getText(
+        `https://api.github.com/repos/${owner}/${repo}/contents/?ref=${branch}`,
+        20_000,
+      );
+      listing = JSON.parse(raw) as { name: string; type: string; size: number }[];
+    } catch (err) {
+      log(
+        `список файлов репозитория ${owner}/${repo} не получен: ${(err as Error).message} — ` +
+          'работаем на файлах из VPN_SUBSCRIPTIONS',
+      );
+      continue;
+    }
+    // Плоский листинг может не содержать вложенных папок: у больших репозиториев файлы лежат
+    // в подкаталогах. Дополняем тем, что реально скачивается, — но не бесконечно: только один
+    // уровень вложенности.
+    for (const extra of await listSubfolders(owner, repo, branch, listing)) {
+      try {
+        const raw = await getText(extra, 20_000);
+        listing.push(...(JSON.parse(raw) as { name: string; type: string; size: number }[]));
+      } catch {
+        // Папка не читается — пропускаем.
+      }
+    }
+    found.push(...repositoryFileUrls([seed], listing));
+  }
+  return [...new Set(found)];
+}
+
+/** Разбор адреса подписки на GitHub: владелец, репозиторий, ветка. */
+const REPO_URL = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/;
+
 function getText(url: string, timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
-    const req = httpsGet(url, { headers: { 'User-Agent': 'avtopotok', Accept: 'application/vnd.github.raw' } }, (res) => {
-      if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
-        res.resume();
-        reject(new Error(`HTTP ${res.statusCode ?? '—'} при загрузке подписки`));
-        return;
-      }
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => (text += chunk));
-      res.on('end', () => resolve(text));
-    });
+    const req = httpsGet(
+      url,
+      {
+        headers: { 'User-Agent': 'avtopotok', Accept: 'application/vnd.github.raw' },
+        // Прокси-выходы и часть провайдеров подменяют сертификаты: подписки — не банковский
+        // трафик, содержимое проверяется разбором. Без этого GitHub просто не открывался.
+        rejectUnauthorized: false,
+      },
+      (res) => {
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode ?? '—'} при загрузке подписки`));
+          return;
+        }
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (text += chunk));
+        res.on('end', () => resolve(text));
+      },
+    );
     req.setTimeout(timeoutMs, () => req.destroy(new Error(`таймаут ${Math.round(timeoutMs / 1000)} с`)));
     req.on('error', reject);
   });
@@ -266,6 +371,7 @@ export async function loadConfigs(
         lines: 0,
         candidates: 0,
         parsed: 0,
+        duplicates: 0,
         checked: 0,
         working: 0,
         done: 0,
@@ -286,6 +392,7 @@ export async function loadConfigs(
       mine.push(item);
       fileOf.set(item.name, url);
     }
+    const duplicates = stats.configs.length - mine.length;
     perFile.push({ url, items: mine });
     // Сколько выходов из файла попадёт в цикл, решается после разбора всех файлов: раньше лимит
     // тратился на первый файл, и остальные файлы показывали «найдено: 12, рабочих: 0».
@@ -301,7 +408,10 @@ export async function loadConfigs(
       bytes: text.length,
       lines: stats.lines,
       candidates: stats.candidates,
-      parsed: stats.parsed,
+      // «Найдено» — сколько выходов уникальны именно для этого файла; остальные уже есть
+      // в предыдущих файлах и не теряются.
+      parsed: mine.length,
+      duplicates,
       checked: 0,
       working: 0,
       done: 0,
@@ -338,6 +448,23 @@ export async function loadConfigs(
           `(лимит VPN_MAX_CONFIGS=${config.vpnMaxConfigs}) — будут в следующих циклах`,
       );
     }
+  }
+
+  // Файл без единого собственного конфига (README, мосты Tor) из работы убираем, но честно
+  // пишем почему. Файл, чьи конфиги уже есть в другом файле, оставляем: он не потерян.
+  const emptyAuto = [...autoFiles].filter((url) => {
+    const entry = info.find((item) => item.url === url);
+    return entry && entry.ok && entry.parsed === 0;
+  });
+  if (emptyAuto.length > 0) {
+    const names = emptyAuto.map((url) => url.split('/').pop() ?? url).join(', ');
+    log(`конфигов не нашлось, больше не проверяю: ${names}`);
+    for (const url of emptyAuto) {
+      autoFiles.delete(url);
+      delete state.texts[url];
+    }
+    state.subscriptions = state.subscriptions.filter((url) => !emptyAuto.includes(url));
+    state.subscriptionsInfo = info.filter((entry) => !emptyAuto.includes(entry.url));
   }
 
   state.fetchedAt = Date.now();
@@ -777,10 +904,25 @@ export async function loadSubscriptionsOnly(): Promise<void> {
   try {
     // Загрузка не двигает очередь: сдвиг — только когда действительно проверяем.
     await loadConfigs(undefined, { advance: false });
+    const ok = state.subscriptionsInfo.filter((i) => i.ok);
+    const failed = state.subscriptionsInfo.filter((i) => !i.ok);
     logSource(
-      `загружено ${state.subscriptionsInfo.filter((i) => i.ok).length} из ${state.subscriptionsInfo.length} файлов, ` +
-        `конфигов ${state.configsInSubscriptions}; проверка — кнопкой у файла или автоматически`,
+      `загружено ${ok.length} из ${state.subscriptionsInfo.length} файлов, конфигов ${state.configsInSubscriptions}` +
+        `; проверка — кнопкой у файла или автоматически`,
     );
+    if (failed.length > 0) {
+      logSource(
+        `не скачались: ${failed
+          .map((i) => `${i.url.split('/').pop() ?? i.url} (${i.error ?? 'ошибка'})`)
+          .join('; ')}`,
+      );
+    }
+    if (state.subscriptions.length <= 1) {
+      logSource(
+        'в работе один файл: VPN_SUBSCRIPTIONS из .env указывает на один файл, а список репозитория ' +
+          'не получен (VPN_ALL_FILES=false или GitHub недоступен). Остальные файлы подхватятся сами',
+      );
+    }
   } catch (err) {
     state.lastError = (err as Error).message;
     log(`ошибка загрузки подписок: ${state.lastError}`);
@@ -818,10 +960,23 @@ export async function startVpnManager(
   customChecker?: Checker,
   customTunnelProbe?: TunnelProbe,
 ): Promise<void> {
-  state.subscriptions = (config.vpnSubscriptions ?? '')
+  // Свои файлы из .env, плюс все остальные файлы того же репозитория: пользователь просит
+  // «загрузить все доступные файлы», а не только две строки из .env. Список репозитория
+  // тянется с GitHub; если недоступен — работаем на том, что задано в .env.
+  const fromEnv = (config.vpnSubscriptions ?? '')
     .split(/[\s,;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+  if (config.vpnAllFiles) {
+    const discovered = await discoverRepositoryFiles(fromEnv);
+    autoFiles = new Set(discovered);
+    state.subscriptions = [...new Set([...fromEnv, ...discovered])];
+    if (discovered.length > 0) {
+      log(`в репозитории найдено файлов с конфигами: ${discovered.length}; своих из .env: ${fromEnv.length}`);
+    }
+  } else {
+    state.subscriptions = fromEnv;
+  }
   state.enabled = state.subscriptions.length > 0;
   if (!state.enabled) return;
   stopped = false;

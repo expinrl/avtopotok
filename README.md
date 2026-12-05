@@ -182,6 +182,7 @@ VPN-подписки [igareck/vpn-configs-for-russia](https://github.com/igareck
 bash scripts/install-xray.sh     # скачать Xray в vendor/xray (один раз)
 # в .env:
 VPN_SUBSCRIPTIONS=https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-SNI-RU-all.txt,https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS_mobile.txt
+VPN_ALL_FILES=true               # все файлы с конфигами из того же репозитория (не только из .env)
 VPN_REFRESH_MINUTES=20           # как часто перепроверять
 VPN_MAX_CONFIGS=60               # сколько серверов брать за цикл (по умолчанию 60)
 VPN_CHECK_CONCURRENCY=3          # сколько браузерных проверок одновременно
@@ -190,6 +191,10 @@ VPN_BROWSER_CHECKS=6             # сколько живых выходов пр
 
 Если подписка не скачивается напрямую (`raw.githubusercontent.com` у части провайдеров закрыт),
 сервер сам пробует зеркало через `api.github.com` — второй адрес того же файла.
+
+Файлы берутся не только из `VPN_SUBSCRIPTIONS`: сервер смотрит листинг того же репозитория и
+подхватывает все `*.txt` с конфигами (по умолчанию `VPN_ALL_FILES=true`). Иначе в интерфейсе
+виден ровно один файл — тот, что прописан в `.env`, и кажется, будто остальные не загрузились.
 
 Цикл идёт сразу после старта и затем каждые `VPN_REFRESH_MINUTES`: подписки перечитываются, отработавшие
 выходы гасятся, новые проверяются. Ничего вручную делать не нужно — при недоступности Авито список

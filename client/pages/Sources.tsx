@@ -378,6 +378,11 @@ function VpnPanel({ state }: { state: VpnState }) {
                       {info.ok ? (
                         <span className="text-slate-500">
                           найдено: <strong className="text-slate-700">{info.parsed}</strong>
+                          {info.duplicates ? (
+                            <span className="text-slate-400" title="Эти серверы уже есть в других файлах — они не потеряны">
+                              {' '}(+{info.duplicates} уже есть в других файлах)
+                            </span>
+                          ) : null}
                           {checking ? (
                             <>
                               {' '}· на проверке: <strong className="text-indigo-700">{info.checked}</strong> · проверено:{' '}

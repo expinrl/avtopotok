@@ -143,3 +143,28 @@ describe('проверка одного файла подписки', () => {
     expect(info?.checked ?? 0).toBe(0);
   });
 });
+
+describe('все файлы репозитория подписок', () => {
+  it('берёт файлы того же репозитория и отбрасывает посторонние', async () => {
+    const { repositoryFileUrls } = await import('../server/parsers/vpn-manager');
+    // Владелец/репозиторий/ветка — из подписки в .env; типы файлов — как в настоящем репозитории.
+    const urls = repositoryFileUrls(
+      ['https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-SNI-RU-all.txt'],
+      [
+        { name: 'WHITE-SNI-RU-all.txt', type: 'file', size: 15_406 },
+        { name: 'BLACK_VLESS_RUS.txt', type: 'file', size: 333_265 },
+        { name: 'README.md', type: 'file', size: 415_400 },
+        { name: 'QR-codes', type: 'dir', size: 0 },
+        // Файл с конфигами, которого нет в .env, — именно его и не хватало в интерфейсе.
+        { name: 'BLACK_SS_WEAK_DPI_RUS.txt', type: 'file', size: 35_144 },
+      ],
+    );
+    expect(urls).toHaveLength(3);
+    expect(urls.every((url) => url.includes('/igareck/vpn-configs-for-russia/main/'))).toBe(true);
+    expect(urls.map((url) => url.split('/').pop())).toEqual([
+      'WHITE-SNI-RU-all.txt',
+      'BLACK_VLESS_RUS.txt',
+      'BLACK_SS_WEAK_DPI_RUS.txt',
+    ]);
+  });
+});

@@ -87,6 +87,12 @@ export const config = {
    */
   vpnSubscriptions: process.env.VPN_SUBSCRIPTIONS ?? null,
 
+  /**
+   * Загружать все файлы с конфигами из репозитория подписки, а не только перечисленные в
+   * `VPN_SUBSCRIPTIONS`. По умолчанию да: пользователь ожидает «все доступные файлы».
+   */
+  vpnAllFiles: process.env.VPN_ALL_FILES !== 'false',
+
   /** Путь к бинарнику Xray (по умолчанию `vendor/xray/xray`). */
   xrayPath: process.env.XRAY_PATH ?? null,
 
